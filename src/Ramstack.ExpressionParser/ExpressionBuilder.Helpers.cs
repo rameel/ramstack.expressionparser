@@ -361,7 +361,9 @@ partial class ExpressionBuilder
     /// </returns>
     private static Type? GetNullLiteralType(Identifier op, Type operandType, bool isNullOnRight)
     {
-        if (!operandType.IsValueType)
+        // Reflection reports void as a value type, but it has no nullable form, and an operator cannot be applied
+        // to it, so the literal is left unchanged.
+        if (!operandType.IsValueType || operandType == typeof(void))
             return null;
 
         // These operators have no lifted forms. The literal takes the type of the other operand only if that type

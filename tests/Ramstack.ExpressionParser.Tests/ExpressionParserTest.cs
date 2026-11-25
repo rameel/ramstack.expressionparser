@@ -896,6 +896,8 @@ public class ExpressionParserTest
     [TestCase("Date * null", "Operator '*' cannot be applied to operands of type 'System.DateTime' and 'System.Object'.")]
     [TestCase("Pair == null", "Operator '==' cannot be applied to operands of type 'System.Collections.Generic.KeyValuePair`2[System.Int32,System.Int32]' and 'System.Object'.")]
     [TestCase("NullPair < null", "Operator '<' cannot be applied to operands of type 'System.Nullable`1[System.Collections.Generic.KeyValuePair`2[System.Int32,System.Int32]]' and 'System.Object'.")]
+    [TestCase("TimeZoneInfo.ClearCachedData() == null", "Operator '==' cannot be applied to operands of type 'System.Void' and 'System.Object'.")]
+    [TestCase("null + TimeZoneInfo.ClearCachedData()", "Operator '+' cannot be applied to operands of type 'System.Object' and 'System.Void'.")]
     public void Parse_NullLiteralWithoutOperatorInCSharp_ReturnsError(string expression, string expected)
     {
         var parameter = Expression.Parameter(typeof(NullableContext), "c");
