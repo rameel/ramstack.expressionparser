@@ -223,6 +223,7 @@ public class ExpressionParserTest
             yield return Case("Gauge + null", c => c.Gauge + null);
             yield return Case("Label + null", c => c.Label + null);
             yield return Case("NullableLabel + null", c => c.NullableLabel + null);
+            yield return Case("Chain + null", c => c.Chain + null);
             #pragma warning restore CS0458, CS0464, CS0472, CS8073
 
             static TestCaseData Case<T>(string expression, Expression<Func<NullableContext, T>> expected) =>
@@ -898,6 +899,7 @@ public class ExpressionParserTest
     [TestCase("NullPair < null", "Operator '<' cannot be applied to operands of type 'System.Nullable`1[System.Collections.Generic.KeyValuePair`2[System.Int32,System.Int32]]' and 'System.Object'.")]
     [TestCase("TimeZoneInfo.ClearCachedData() == null", "Operator '==' cannot be applied to operands of type 'System.Void' and 'System.Object'.")]
     [TestCase("null + TimeZoneInfo.ClearCachedData()", "Operator '+' cannot be applied to operands of type 'System.Object' and 'System.Void'.")]
+    [TestCase("CycleA + null", "Operator '+' cannot be applied to operands of type 'Ramstack.Parsing.ExpressionParserTest+CycleA' and 'System.Object'.")]
     public void Parse_NullLiteralWithoutOperatorInCSharp_ReturnsError(string expression, string expected)
     {
         var parameter = Expression.Parameter(typeof(NullableContext), "c");
@@ -921,8 +923,10 @@ public class ExpressionParserTest
 
     // C# applies the operators with parameters Marker and Marker? or int?, but an operand of the struct type
     // is converted to its nullable form opposite a nullable operand, so the operators are not supported.
+    // The operators with a parameter of type object, which C# does not select, are not applied instead.
     [TestCase("Marker == null", "Operator '==' cannot be applied to operands of type 'Ramstack.Parsing.ExpressionParserTest+Marker' and 'System.Object'.")]
     [TestCase("Marker + null", "Operator '+' cannot be applied to operands of type 'Ramstack.Parsing.ExpressionParserTest+Marker' and 'System.Object'.")]
+    [TestCase("null + Marker", "Operator '+' cannot be applied to operands of type 'System.Object' and 'Ramstack.Parsing.ExpressionParserTest+Marker'.")]
     public void Parse_NullLiteralOppositeStructWithNullableParameter_ReturnsError(string expression, string expected)
     {
         var parameter = Expression.Parameter(typeof(NullableContext), "c");
@@ -943,6 +947,24 @@ public class ExpressionParserTest
 
         Assert.That(result.Success, Is.False);
         Assert.That(result.ErrorMessage, Does.StartWith("Ambiguous match found").And.Contain(method));
+    }
+
+    [Test]
+    public void Parse_NullLiteralWithAmbiguousOperators_ListsOnlyOperatorsNotWorseThanOthers()
+    {
+        var parameter = Expression.Parameter(typeof(NullableContext), "c");
+        var result = ExpressionParser.Parse("Caption + null", new ContextAwareBinder(parameter));
+
+        // The operator for object is worse than the others, so it is not listed.
+        var expected = new[] { typeof(string), typeof(Uri) }
+            .Select(type => typeof(Caption).GetMethod("op_Addition", [typeof(Caption), type])!)
+            .Select(method => $"{method} (in {method.DeclaringType})");
+
+        Assert.That(result.Success, Is.False);
+
+        var lines = result.ErrorMessage!.Split("\r\n    ");
+        Assert.That(lines[0], Is.EqualTo("Ambiguous match found:"));
+        Assert.That(lines[1..], Is.EquivalentTo(expected));
     }
 
     [TestCase("Day + ByteValue", typeof(DayOfWeek), DayOfWeek.Saturday)]
@@ -1609,6 +1631,9 @@ public class ExpressionParserTest
         public Gauge Gauge { get; } = new(1);
         public Fragment Fragment { get; }
         public Marker Marker { get; }
+        public Caption Caption { get; }
+        public Chain Chain { get; }
+        public CycleA CycleA { get; }
         public static ReadOnlySpan<char> Chars => "abc";
     }
 
@@ -1638,6 +1663,22 @@ public class ExpressionParserTest
         public static Marker operator +(Marker x, int? y) =>
             x;
 
+        public static Marker operator +(int? x, Marker y) =>
+            y;
+
+        // For the null literal, C# selects the operators above, since Marker? and int? convert to object.
+        public static bool operator ==(Marker x, object? y) =>
+            true;
+
+        public static bool operator !=(Marker x, object? y) =>
+            false;
+
+        public static Marker operator +(Marker x, object? y) =>
+            x;
+
+        public static Marker operator +(object? x, Marker y) =>
+            y;
+
         public bool Equals(Marker other) =>
             true;
 
@@ -1662,6 +1703,77 @@ public class ExpressionParserTest
         // Has the same parameter types as the lifted form of the operator above.
         public static Gauge? operator +(Gauge? x, int? y) =>
             new Gauge(-1);
+    }
+
+    public readonly record struct Caption(string Text)
+    {
+        public static Caption operator +(Caption x, string? y) =>
+            x;
+
+        public static Caption operator +(Caption x, Uri? y) =>
+            x;
+
+        // The conversion of the null literal to string or Uri is better than to object.
+        public static Caption operator +(Caption x, object? y) =>
+            x;
+    }
+
+    // ChainStart converts to ChainMiddle, and ChainMiddle to ChainEnd, but ChainStart does not convert to ChainEnd.
+    // The operator for ChainStart is the only one that no other operator is better than, though it is not better
+    // than the operator for ChainEnd.
+    public readonly record struct Chain(int Value)
+    {
+        public static Chain operator +(Chain x, ChainStart y) =>
+            x;
+
+        public static Chain operator +(Chain x, ChainMiddle y) =>
+            x;
+
+        public static Chain operator +(Chain x, ChainEnd y) =>
+            x;
+    }
+
+    public readonly record struct ChainStart(int Value)
+    {
+        public static implicit operator ChainMiddle(ChainStart value) =>
+            new(value.Value);
+    }
+
+    public readonly record struct ChainMiddle(int Value)
+    {
+        public static implicit operator ChainEnd(ChainMiddle value) =>
+            new(value.Value);
+    }
+
+    public readonly record struct ChainEnd(int Value);
+
+    // CycleA converts to CycleB, CycleB to CycleC, and CycleC to CycleA, so each operator of CycleA
+    // has another operator that is better than it.
+    public readonly record struct CycleA(int Value)
+    {
+        public static implicit operator CycleB(CycleA value) =>
+            new(value.Value);
+
+        public static CycleA operator +(CycleA x, CycleA y) =>
+            x;
+
+        public static CycleA operator +(CycleA x, CycleB y) =>
+            x;
+
+        public static CycleA operator +(CycleA x, CycleC y) =>
+            x;
+    }
+
+    public readonly record struct CycleB(int Value)
+    {
+        public static implicit operator CycleC(CycleB value) =>
+            new(value.Value);
+    }
+
+    public readonly record struct CycleC(int Value)
+    {
+        public static implicit operator CycleA(CycleC value) =>
+            new(value.Value);
     }
 
     public enum ByteLevel : byte

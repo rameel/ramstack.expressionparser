@@ -493,20 +493,29 @@ partial class ExpressionBuilder
             return null;
         }
 
-        var best = SelectBestOperator(candidates, operandType);
-        if (best is null)
-            Error.AmbiguousMatch(candidates.Select(c => c.Method));
+        var (left, right) = isNullOnRight ? (operandType, typeof(object)) : (typeof(object), operandType);
+
+        // As in the C# compiler, the operator cannot be applied if every candidate is worse than another one,
+        // and the choice is ambiguous if several candidates remain.
+        var operators = SelectBestOperators(candidates, operandType);
+        if (operators.Count == 0)
+            Error.NonApplicableBinaryOperator(op, left, right);
+
+        if (operators.Count > 1)
+            Error.AmbiguousMatch(operators.Select(c => c.Method));
+
+        var best = operators[0];
 
         //
         // ApplyBinaryExpression converts an operand of a non-nullable value type to its nullable form if the other
         // operand is nullable, so an operator whose parameters are S and a nullable type cannot be applied:
-        // Expression would select another operator or check for null instead. The literal is left unchanged,
-        // and the operator is rejected.
+        // Expression would select another operator or check for null instead. With the literal of type object,
+        // Expression could still select an operator that takes object, so the operator is rejected here.
         //
-        if (best.Value is { IsLifted: false } candidate && candidate.OperandType == type && candidate.LiteralType.IsNullable())
-            return null;
+        if (!best.IsLifted && best.OperandType == type && best.LiteralType.IsNullable())
+            Error.NonApplicableBinaryOperator(op, left, right);
 
-        return best.Value.LiteralType;
+        return best.LiteralType;
 
         // Shift operators are omitted, since only the predefined shift operators are supported.
         static string? GetOperatorMethodName(string op)
@@ -533,28 +542,36 @@ partial class ExpressionBuilder
     }
 
     /// <summary>
-    /// Selects the best of the user-defined operators applicable to an operand of a struct type and the null literal.
+    /// Selects the user-defined operators applicable to an operand of a struct type and the null literal
+    /// that no other candidate is better than.
     /// </summary>
     /// <param name="candidates">The applicable operators.</param>
     /// <param name="operandType">The type of the struct operand.</param>
     /// <returns>
-    /// The operator that is better than all other candidates, or <see langword="null" /> if there is no such operator.
+    /// The best operator, several operators if the choice is ambiguous, or none if every candidate
+    /// is worse than another one.
     /// </returns>
-    private static OperatorCandidate? SelectBestOperator(List<OperatorCandidate> candidates, Type operandType)
+    private static List<OperatorCandidate> SelectBestOperators(List<OperatorCandidate> candidates, Type operandType)
     {
+        // The C# compiler discards each operator that is worse than another one and selects the remaining operator.
+        // The specification instead requires the selected operator to be better than all others. The two agree unless
+        // the relation is not transitive, as with user-defined implicit conversions: then an operator may remain
+        // without being better than all others, or every operator may be discarded.
+        var result = new List<OperatorCandidate>();
+
         for (var i = 0; i < candidates.Count; i++)
         {
-            var isBest = true;
+            var isWorse = false;
 
-            for (var j = 0; j < candidates.Count && isBest; j++)
+            for (var j = 0; j < candidates.Count && !isWorse; j++)
                 if (i != j)
-                    isBest = IsBetterOperator(candidates[i], candidates[j]);
+                    isWorse = IsBetterOperator(candidates[j], candidates[i]);
 
-            if (isBest)
-                return candidates[i];
+            if (!isWorse)
+                result.Add(candidates[i]);
         }
 
-        return null;
+        return result;
 
         bool IsBetterOperator(OperatorCandidate c1, OperatorCandidate c2)
         {
