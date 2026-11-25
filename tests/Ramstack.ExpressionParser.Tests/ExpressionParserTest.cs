@@ -837,17 +837,10 @@ public class ExpressionParserTest
 
         Assert.That(result.Success, Is.True, result.ErrorMessage);
         Assert.That(result.Value!.ToString(), Is.EqualTo(expected.Body.ToString()));
-        Assert.That(result.Value.Type, Is.EqualTo(expected.Body.Type));
-        Assert.That(GetOperatorMethod(result.Value), Is.EqualTo(GetOperatorMethod(expected.Body)));
 
-        // The string form of the tree does not show which user-defined operator is applied.
-        static MethodInfo? GetOperatorMethod(Expression expression) =>
-            expression switch
-            {
-                UnaryExpression { NodeType: ExpressionType.Convert } convert => GetOperatorMethod(convert.Operand),
-                BinaryExpression binary => binary.Method,
-                _ => null
-            };
+        // The string form of the tree shows neither the type argument of Nullable`1 nor the operator method
+        // and its lifted form.
+        Assert.That(DescribeNodes(result.Value), Is.EqualTo(DescribeNodes(expected.Body)));
     }
 
     [TestCaseSource(nameof(NullLiteralOppositeStructSource))]
@@ -1203,6 +1196,13 @@ public class ExpressionParserTest
         Assert.That(value?.GetType(), Is.EqualTo(expected?.GetType()));
     }
 
+    private static List<string> DescribeNodes(Expression expression)
+    {
+        var describer = new NodeDescriber();
+        describer.Visit(expression);
+        return describer.Nodes;
+    }
+
     private static T RunOnThread<T>(int maxStackSize, Func<T> func)
     {
         var result = default(T);
@@ -1257,6 +1257,25 @@ public class ExpressionParserTest
         }
 
         return result;
+    }
+
+    // Describes each node of a tree with its type and, for an operator, its method and lifted form.
+    private sealed class NodeDescriber : ExpressionVisitor
+    {
+        public List<string> Nodes { get; } = [];
+
+        public override Expression? Visit(Expression? node)
+        {
+            if (node is not null)
+                Nodes.Add(node switch
+                {
+                    BinaryExpression binary => $"{binary.NodeType}: {binary.Type}, {binary.Method}, lifted: {binary.IsLifted}, {binary.IsLiftedToNull}",
+                    UnaryExpression unary => $"{unary.NodeType}: {unary.Type}, {unary.Method}, lifted: {unary.IsLifted}, {unary.IsLiftedToNull}",
+                    _ => $"{node.NodeType}: {node.Type}"
+                });
+
+            return base.Visit(node);
+        }
     }
 
     public class UserInfo
