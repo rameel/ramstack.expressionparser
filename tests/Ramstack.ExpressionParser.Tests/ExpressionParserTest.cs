@@ -187,8 +187,8 @@ public class ExpressionParserTest
             yield return Case("null + NullableTally", typeof(Tally?), new Tally(2));
             yield return Case("Gauge + null", typeof(Gauge?), new Gauge(-1));
 
-            // The conversion of the null literal to double? is better than to Complex? or TimeSpan?,
-            // and to long? is better than to BigInteger? or ulong?.
+            // The conversion of the null literal to double? is better than to Complex?, and to long? is better
+            // than to BigInteger? or ulong?. TimeSpan * double is the only operator with TimeSpan on the left.
             yield return Case("NullableComplex + null", typeof(Complex?), null);
             yield return Case("NullableSpan * null", typeof(TimeSpan?), null);
             yield return Case("NullableBigInteger < null", typeof(bool), false);
