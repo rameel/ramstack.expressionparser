@@ -507,12 +507,14 @@ partial class ExpressionBuilder
         var best = operators[0];
 
         //
-        // ApplyBinaryExpression converts an operand of a non-nullable value type to its nullable form if the other
-        // operand is nullable, so an operator whose parameters are S and a nullable type cannot be applied:
-        // Expression would select another operator or check for null instead. With the literal of type object,
-        // Expression could still select an operator that takes object, so the operator is rejected here.
+        // ApplyBinaryExpression converts an operand of a non-nullable value type to its nullable form only if
+        // the other operand is nullable. So for an operand of type S, an operator whose parameters are S and
+        // a nullable type, or S? and a reference type, cannot be applied: Expression would select another operator,
+        // possibly one declared in the type of the literal, which C# does not consider, or check for null instead.
+        // With the literal of type object, Expression could still select an operator that takes object,
+        // so the operator is rejected here.
         //
-        if (!best.IsLifted && best.OperandType == type && best.LiteralType.IsNullable())
+        if (operandType == type && best.OperandType.IsNullable() != best.LiteralType.IsNullable())
             Error.NonApplicableBinaryOperator(op, left, right);
 
         return best.LiteralType;

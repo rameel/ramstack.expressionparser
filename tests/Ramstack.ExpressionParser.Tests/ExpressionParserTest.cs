@@ -914,12 +914,15 @@ public class ExpressionParserTest
         Assert.That(result.ErrorMessage, Is.EqualTo(expected));
     }
 
-    // C# applies the operators with parameters Marker and Marker? or int?, but an operand of the struct type
-    // is converted to its nullable form opposite a nullable operand, so the operators are not supported.
-    // The operators with a parameter of type object, which C# does not select, are not applied instead.
+    // C# applies the operators with parameters Marker and Marker? or int?, and Stamp? and StampNote, but an operand
+    // of the struct type is converted to its nullable form only opposite a nullable operand, so the operators are not
+    // supported. The operators that take object or are declared in StampNote, which C# does not select, are not
+    // applied instead.
     [TestCase("Marker == null", "Operator '==' cannot be applied to operands of type 'Ramstack.Parsing.ExpressionParserTest+Marker' and 'System.Object'.")]
     [TestCase("Marker + null", "Operator '+' cannot be applied to operands of type 'Ramstack.Parsing.ExpressionParserTest+Marker' and 'System.Object'.")]
     [TestCase("null + Marker", "Operator '+' cannot be applied to operands of type 'System.Object' and 'Ramstack.Parsing.ExpressionParserTest+Marker'.")]
+    [TestCase("Stamp + null", "Operator '+' cannot be applied to operands of type 'Ramstack.Parsing.ExpressionParserTest+Stamp' and 'System.Object'.")]
+    [TestCase("null + Stamp", "Operator '+' cannot be applied to operands of type 'System.Object' and 'Ramstack.Parsing.ExpressionParserTest+Stamp'.")]
     public void Parse_NullLiteralOppositeStructWithNullableParameter_ReturnsError(string expression, string expected)
     {
         var parameter = Expression.Parameter(typeof(NullableContext), "c");
@@ -1653,6 +1656,7 @@ public class ExpressionParserTest
         public Caption Caption { get; }
         public Chain Chain { get; }
         public CycleA CycleA { get; }
+        public Stamp Stamp { get; }
         public static ReadOnlySpan<char> Chars => "abc";
     }
 
@@ -1706,6 +1710,25 @@ public class ExpressionParserTest
 
         public override int GetHashCode() =>
             0;
+    }
+
+    public readonly record struct Stamp(int Value)
+    {
+        public static Stamp operator +(Stamp? x, StampNote? y) =>
+            new(1);
+
+        public static Stamp operator +(StampNote? x, Stamp? y) =>
+            new(1);
+    }
+
+    // The null literal has no type, so C# does not consider these operators for Stamp and null.
+    public sealed class StampNote
+    {
+        public static Stamp operator +(Stamp x, StampNote? y) =>
+            new(2);
+
+        public static Stamp operator +(StampNote? x, Stamp y) =>
+            new(2);
     }
 
     public readonly struct Fragment
