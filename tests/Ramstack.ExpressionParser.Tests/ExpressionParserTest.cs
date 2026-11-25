@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.Linq.Expressions;
+using System.Numerics;
+using System.Reflection;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 
@@ -126,6 +128,8 @@ public class ExpressionParserTest
             yield return Case("NullableUInt + NullableInt", typeof(long?), 9L);
             yield return Case("NullableULong + 1u", typeof(ulong?), 9UL);
             yield return Case("NullInt + null", typeof(int?), null);
+            yield return Case("Count + null", typeof(int?), null);
+            yield return Case("null % Big", typeof(long?), null);
 
             yield return Case("NullableInt & 1", typeof(int?), 1);
             yield return Case("NullableInt | NullableLong", typeof(long?), 7L);
@@ -134,6 +138,8 @@ public class ExpressionParserTest
             yield return Case("NullBool & false", typeof(bool?), false);
             yield return Case("NullBool | true", typeof(bool?), true);
             yield return Case("NullBool ^ true", typeof(bool?), null);
+            yield return Case("Flag & null", typeof(bool?), null);
+            yield return Case("Flag | null", typeof(bool?), true);
 
             yield return Case("NullableInt << 1", typeof(int?), 10);
             yield return Case("NullableByte << 1", typeof(int?), 6);
@@ -142,17 +148,85 @@ public class ExpressionParserTest
             yield return Case("-NullableInt >>> 28", typeof(int?), 15);
             yield return Case("-NullableLong >>> 60", typeof(long?), 15L);
             yield return Case("NullInt << 1", typeof(int?), null);
+            yield return Case("Count << null", typeof(int?), null);
+            yield return Case("null >> Count", typeof(int?), null);
+            yield return Case("Big << null", typeof(long?), null);
+            yield return Case("NullableLong << null", typeof(long?), null);
 
             yield return Case("NullableDay | DayOfWeek.Monday", typeof(DayOfWeek?), DayOfWeek.Friday);
             yield return Case("NullableDay & Day", typeof(DayOfWeek?), DayOfWeek.Monday);
             yield return Case("NullableDay + 1", typeof(DayOfWeek?), DayOfWeek.Saturday);
             yield return Case("NullDay | Day", typeof(DayOfWeek?), null);
+            yield return Case("Day | null", typeof(DayOfWeek?), null);
 
             yield return Case("NullableDate - Date", typeof(TimeSpan?), TimeSpan.FromDays(1));
             yield return Case("Date + NullableSpan", typeof(DateTime?), new DateTime(2020, 1, 1, 1, 0, 0));
+            yield return Case("Date + null", typeof(DateTime?), null);
+            yield return Case("NullableDate + null", typeof(DateTime?), null);
+            yield return Case("null - Date", typeof(TimeSpan?), null);
+            yield return Case("null - NullableDate", typeof(TimeSpan?), null);
+            yield return Case("Span * null", typeof(TimeSpan?), null);
+            yield return Case("null * Span", typeof(TimeSpan?), null);
 
             static TestCaseData Case(string expression, Type type, object? expected) =>
                 new(expression, type, expected);
+        }
+    }
+
+    private static IEnumerable<TestCaseData> NullLiteralOppositeStructSource
+    {
+        get
+        {
+            // For an operand of the struct type, the operator whose parameter is of that type is better than a lifted one,
+            // so the operator with a parameter of a reference type receives the null literal.
+            yield return Case("Label + null", typeof(Label), new Label("a<null>"));
+            yield return Case("NullableLabel + null", typeof(Label?), null);
+
+            // Operators declared with nullable parameters receive the null literal.
+            yield return Case("NullableTally + null", typeof(Tally?), new Tally(2));
+            yield return Case("null + NullableTally", typeof(Tally?), new Tally(2));
+            yield return Case("Gauge + null", typeof(Gauge?), new Gauge(-1));
+
+            // The conversion of the null literal to double? is better than to Complex? or TimeSpan?,
+            // and to long? is better than to BigInteger? or ulong?.
+            yield return Case("NullableComplex + null", typeof(Complex?), null);
+            yield return Case("NullableSpan * null", typeof(TimeSpan?), null);
+            yield return Case("NullableBigInteger < null", typeof(bool), false);
+
+            static TestCaseData Case(string expression, Type type, object? expected) =>
+                new(expression, type, expected);
+        }
+    }
+
+    private static IEnumerable<TestCaseData> NullLiteralOppositeValueTypeSource
+    {
+        get
+        {
+            // C# warns that the result of these expressions is always the same, but compiles them.
+            #pragma warning disable CS0458, CS0464, CS0472, CS8073
+            yield return Case("Count == null", c => c.Count == null);
+            yield return Case("null != Count", c => null != c.Count);
+            yield return Case("Count > null", c => c.Count > null);
+            yield return Case("Count + null", c => c.Count + null);
+            yield return Case("Day == null", c => c.Day == null);
+            yield return Case("Day | null", c => c.Day | null);
+            yield return Case("Date == null", c => c.Date == null);
+            yield return Case("Date + null", c => c.Date + null);
+            yield return Case("null - Date", c => null - c.Date);
+            yield return Case("NullableDate + null", c => c.NullableDate + null);
+            yield return Case("Ratio == null", c => c.Ratio == null);
+            yield return Case("NullableByte + null", c => c.NullableByte + null);
+            yield return Case("Span * null", c => c.Span * null);
+            yield return Case("NullableComplex + null", c => c.NullableComplex + null);
+            yield return Case("NullableBigInteger < null", c => c.NullableBigInteger < null);
+            yield return Case("NullableTally + null", c => c.NullableTally + null);
+            yield return Case("Gauge + null", c => c.Gauge + null);
+            yield return Case("Label + null", c => c.Label + null);
+            yield return Case("NullableLabel + null", c => c.NullableLabel + null);
+            #pragma warning restore CS0458, CS0464, CS0472, CS8073
+
+            static TestCaseData Case<T>(string expression, Expression<Func<NullableContext, T>> expected) =>
+                new TestCaseData(expression, expected).SetArgDisplayNames(expression);
         }
     }
 
@@ -739,8 +813,45 @@ public class ExpressionParserTest
     [TestCase("NullDay == null", true)]
     [TestCase("NullableDay != null", true)]
     [TestCase("NullInt > null", false)]
+    [TestCase("Count == null", false)]
+    [TestCase("null == Count", false)]
+    [TestCase("Count != null", true)]
+    [TestCase("Count <= null", false)]
+    [TestCase("Day == null", false)]
+    [TestCase("Date == null", false)]
+    [TestCase("null != Date", true)]
+    [TestCase("Date > null", false)]
+    [TestCase("NullableDate == null", false)]
+    [TestCase("Ratio == null", false)]
+    [TestCase("NullPair == null", true)]
+    [TestCase("NullablePair != null", true)]
     public void Evaluate_LiftedComparison_ReturnsBoolean(string expression, bool expected) =>
         AssertNullableResult(expression, typeof(bool), expected);
+
+    [TestCaseSource(nameof(NullLiteralOppositeValueTypeSource))]
+    public void Parse_NullLiteralOppositeValueType_BuildsTreeOfCSharp(string expression, LambdaExpression expected)
+    {
+        // As in C#, the operator is applied rather than replaced with its known result.
+        var result = ExpressionParser.Parse(expression, new ContextAwareBinder(expected.Parameters[0]));
+
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(result.Value!.ToString(), Is.EqualTo(expected.Body.ToString()));
+        Assert.That(result.Value.Type, Is.EqualTo(expected.Body.Type));
+        Assert.That(GetOperatorMethod(result.Value), Is.EqualTo(GetOperatorMethod(expected.Body)));
+
+        // The string form of the tree does not show which user-defined operator is applied.
+        static MethodInfo? GetOperatorMethod(Expression expression) =>
+            expression switch
+            {
+                UnaryExpression { NodeType: ExpressionType.Convert } convert => GetOperatorMethod(convert.Operand),
+                BinaryExpression binary => binary.Method,
+                _ => null
+            };
+    }
+
+    [TestCaseSource(nameof(NullLiteralOppositeStructSource))]
+    public void Evaluate_NullLiteralOppositeStruct_SelectsOperatorOfCSharp(string expression, Type type, object? expected) =>
+        AssertNullableResult(expression, type, expected);
 
     [TestCase("-NullableInt", typeof(int?), -5)]
     [TestCase("-NullInt", typeof(int?), null)]
@@ -780,6 +891,58 @@ public class ExpressionParserTest
         Assert.That(result.ErrorMessage, Is.EqualTo(expected));
     }
 
+    [TestCase("Count ?? null", "Operator '??' cannot be applied to operands of type 'System.Int32' and 'System.Object'.")]
+    [TestCase("null ?? Count", "Operator '??' cannot be applied to operands of type 'System.Object' and 'System.Int32'.")]
+    [TestCase("Date * null", "Operator '*' cannot be applied to operands of type 'System.DateTime' and 'System.Object'.")]
+    [TestCase("Pair == null", "Operator '==' cannot be applied to operands of type 'System.Collections.Generic.KeyValuePair`2[System.Int32,System.Int32]' and 'System.Object'.")]
+    [TestCase("NullPair < null", "Operator '<' cannot be applied to operands of type 'System.Nullable`1[System.Collections.Generic.KeyValuePair`2[System.Int32,System.Int32]]' and 'System.Object'.")]
+    public void Parse_NullLiteralWithoutOperatorInCSharp_ReturnsError(string expression, string expected)
+    {
+        var parameter = Expression.Parameter(typeof(NullableContext), "c");
+        var result = ExpressionParser.Parse(expression, new ContextAwareBinder(parameter));
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ErrorMessage, Is.EqualTo(expected));
+    }
+
+    // Expression trees cannot contain values of ref struct types, and C# rejects such expressions as well.
+    [TestCase("Chars == null", "Operator '==' cannot be applied to operands of type 'System.ReadOnlySpan`1[System.Char]' and 'System.Object'.")]
+    [TestCase("Fragment + null", "Operator '+' cannot be applied to operands of type 'Ramstack.Parsing.ExpressionParserTest+Fragment' and 'System.Object'.")]
+    public void Parse_NullLiteralOppositeRefStructOperand_ReturnsError(string expression, string expected)
+    {
+        var parameter = Expression.Parameter(typeof(NullableContext), "c");
+        var result = ExpressionParser.Parse(expression, new ContextAwareBinder(parameter));
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ErrorMessage, Is.EqualTo(expected));
+    }
+
+    // C# applies the operators with parameters Marker and Marker? or int?, but an operand of the struct type
+    // is converted to its nullable form opposite a nullable operand, so the operators are not supported.
+    [TestCase("Marker == null", "Operator '==' cannot be applied to operands of type 'Ramstack.Parsing.ExpressionParserTest+Marker' and 'System.Object'.")]
+    [TestCase("Marker + null", "Operator '+' cannot be applied to operands of type 'Ramstack.Parsing.ExpressionParserTest+Marker' and 'System.Object'.")]
+    public void Parse_NullLiteralOppositeStructWithNullableParameter_ReturnsError(string expression, string expected)
+    {
+        var parameter = Expression.Parameter(typeof(NullableContext), "c");
+        var result = ExpressionParser.Parse(expression, new ContextAwareBinder(parameter));
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ErrorMessage, Is.EqualTo(expected));
+    }
+
+    [TestCase("Date - null", "op_Subtraction")]
+    [TestCase("NullableDate - null", "op_Subtraction")]
+    [TestCase("Span / null", "op_Division")]
+    [TestCase("NullableSpan / null", "op_Division")]
+    public void Parse_NullLiteralWithSeveralUserDefinedOperators_ReturnsAmbiguityError(string expression, string method)
+    {
+        var parameter = Expression.Parameter(typeof(NullableContext), "c");
+        var result = ExpressionParser.Parse(expression, new ContextAwareBinder(parameter));
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ErrorMessage, Does.StartWith("Ambiguous match found").And.Contain(method));
+    }
+
     [TestCase("Day + ByteValue", typeof(DayOfWeek), DayOfWeek.Saturday)]
     [TestCase("ShortValue + Day", typeof(DayOfWeek), DayOfWeek.Saturday)]
     [TestCase("Day + CharValue", typeof(DayOfWeek), (DayOfWeek)102)]
@@ -800,6 +963,9 @@ public class ExpressionParserTest
     [TestCase("NullableDay + null", typeof(DayOfWeek?), null)]
     [TestCase("null + NullableDay", typeof(DayOfWeek?), null)]
     [TestCase("NullableDay - null", typeof(int?), null)]
+    [TestCase("Day + null", typeof(DayOfWeek?), null)]
+    [TestCase("null + Day", typeof(DayOfWeek?), null)]
+    [TestCase("Day - null", typeof(int?), null)]
     public void Evaluate_EnumAdditiveOperator_ReturnsTypeOfCSharp(string expression, Type type, object? expected) =>
         AssertResult(new EnumContext(), expression, type, expected);
 
@@ -1423,11 +1589,77 @@ public class ExpressionParserTest
         public DayOfWeek? NullDay { get; }
         public DateTime? NullableDate { get; } = new DateTime(2020, 1, 2);
         public TimeSpan? NullableSpan { get; } = TimeSpan.FromHours(1);
+        public Complex? NullableComplex { get; } = new(1, 2);
+        public BigInteger? NullableBigInteger { get; } = 5;
+        public KeyValuePair<int, int>? NullablePair { get; } = new(1, 2);
+        public KeyValuePair<int, int>? NullPair { get; }
         public int Count { get; } = 3;
         public long Big { get; } = 10;
         public bool Flag { get; } = true;
         public DayOfWeek Day { get; } = DayOfWeek.Monday;
         public DateTime Date { get; } = new DateTime(2020, 1, 1);
+        public TimeSpan Span { get; } = TimeSpan.FromHours(1);
+        public Half Ratio { get; } = (Half)0.5;
+        public KeyValuePair<int, int> Pair { get; } = new(1, 2);
+        public Label Label { get; } = new("a");
+        public Label? NullableLabel { get; } = new("a");
+        public Tally? NullableTally { get; } = new(2);
+        public Gauge Gauge { get; } = new(1);
+        public Fragment Fragment { get; }
+        public Marker Marker { get; }
+        public static ReadOnlySpan<char> Chars => "abc";
+    }
+
+    public readonly record struct Label(string Text)
+    {
+        public static Label operator +(Label label, string? suffix) =>
+            new(label.Text + (suffix ?? "<null>"));
+
+        public static Label operator +(Label x, Label y) =>
+            new(x.Text + y.Text);
+    }
+
+    public readonly record struct Tally(int Count)
+    {
+        public static Tally? operator +(Tally? x, Tally? y) =>
+            new Tally((x?.Count ?? 0) + (y?.Count ?? 0));
+    }
+
+    public readonly struct Marker : IEquatable<Marker>
+    {
+        public static bool operator ==(Marker x, Marker? y) =>
+            true;
+
+        public static bool operator !=(Marker x, Marker? y) =>
+            false;
+
+        public static Marker operator +(Marker x, int? y) =>
+            x;
+
+        public bool Equals(Marker other) =>
+            true;
+
+        public override bool Equals(object? obj) =>
+            obj is Marker;
+
+        public override int GetHashCode() =>
+            0;
+    }
+
+    public readonly struct Fragment
+    {
+        public static Fragment operator +(Fragment x, ReadOnlySpan<char> y) =>
+            x;
+    }
+
+    public readonly record struct Gauge(int Value)
+    {
+        public static Gauge operator +(Gauge x, int y) =>
+            new(x.Value + y);
+
+        // Has the same parameter types as the lifted form of the operator above.
+        public static Gauge? operator +(Gauge? x, int? y) =>
+            new Gauge(-1);
     }
 
     public enum ByteLevel : byte
