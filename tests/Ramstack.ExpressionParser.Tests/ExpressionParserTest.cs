@@ -224,6 +224,13 @@ public class ExpressionParserTest
             yield return Case("Label + null", c => c.Label + null);
             yield return Case("NullableLabel + null", c => c.NullableLabel + null);
             yield return Case("Chain + null", c => c.Chain + null);
+
+            // A user-defined implicit conversion makes the conversion of the null literal to one parameter type better
+            // than to the other: Pass? converts to PassText, Draft converts to Document through the operator of its
+            // base class Paper, and Celsius? converts to Kelvin?.
+            yield return Case("NullablePass + null", c => c.NullablePass + null);
+            yield return Case("Folder + null", c => c.Folder + null);
+            yield return Case("Thermometer + null", c => c.Thermometer + null);
             #pragma warning restore CS0458, CS0464, CS0472, CS8073
 
             static TestCaseData Case<T>(string expression, Expression<Func<NullableContext, T>> expected) =>
@@ -936,6 +943,10 @@ public class ExpressionParserTest
     [TestCase("NullableDate - null", "op_Subtraction")]
     [TestCase("Span / null", "op_Division")]
     [TestCase("NullableSpan / null", "op_Division")]
+
+    // Token converts to string, which implements IComparable, but a user-defined conversion to an interface type
+    // does not exist, so neither conversion of the null literal is better.
+    [TestCase("Slot + null", "op_Addition")]
     public void Parse_NullLiteralWithSeveralUserDefinedOperators_ReturnsAmbiguityError(string expression, string method)
     {
         var parameter = Expression.Parameter(typeof(NullableContext), "c");
@@ -1657,6 +1668,10 @@ public class ExpressionParserTest
         public Chain Chain { get; }
         public CycleA CycleA { get; }
         public Stamp Stamp { get; }
+        public Pass? NullablePass { get; } = new(1);
+        public Folder Folder { get; }
+        public Thermometer Thermometer { get; }
+        public Slot Slot { get; }
         public static ReadOnlySpan<char> Chars => "abc";
     }
 
@@ -1816,6 +1831,71 @@ public class ExpressionParserTest
     {
         public static implicit operator CycleA(CycleC value) =>
             new(value.Value);
+    }
+
+    public readonly record struct Pass(int Value)
+    {
+        public static implicit operator PassText(Pass? value) =>
+            new();
+
+        public static Pass? operator +(Pass? x, Pass? y) =>
+            new Pass(1);
+
+        public static Pass? operator +(Pass? x, PassText? y) =>
+            new Pass(2);
+    }
+
+    public sealed class PassText;
+
+    public readonly record struct Folder(int Value)
+    {
+        public static Folder operator +(Folder x, Draft? y) =>
+            new(1);
+
+        public static Folder operator +(Folder x, Document? y) =>
+            new(2);
+    }
+
+    public class Paper
+    {
+        public static implicit operator Document(Paper paper) =>
+            new();
+    }
+
+    public sealed class Draft : Paper;
+
+    public sealed class Document;
+
+    public readonly record struct Thermometer(int Value)
+    {
+        public static Thermometer operator +(Thermometer x, Celsius y) =>
+            x;
+
+        public static Thermometer operator +(Thermometer x, Kelvin y) =>
+            x;
+    }
+
+    public readonly record struct Celsius(double Degrees)
+    {
+        public static implicit operator Kelvin?(Celsius? value) =>
+            value is { } celsius ? new Kelvin(celsius.Degrees + 273.15) : null;
+    }
+
+    public readonly record struct Kelvin(double Degrees);
+
+    public readonly record struct Slot(int Value)
+    {
+        public static Slot operator +(Slot x, Token? y) =>
+            new(1);
+
+        public static Slot operator +(Slot x, IComparable? y) =>
+            new(2);
+    }
+
+    public sealed class Token
+    {
+        public static implicit operator string(Token token) =>
+            "";
     }
 
     public enum ByteLevel : byte

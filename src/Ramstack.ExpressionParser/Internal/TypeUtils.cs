@@ -175,9 +175,25 @@ internal static class TypeUtils
     /// </returns>
     /// <remarks>
     /// The identity, numeric, nullable, reference, and boxing conversions are considered, as well as
-    /// the implicit conversion operators declared in either type and their lifted forms.
+    /// the user-defined implicit conversions and their lifted forms. The most specific conversion operator
+    /// is not determined, so a user-defined conversion that C# rejects as ambiguous is considered to exist.
     /// </remarks>
-    public static bool HasImplicitConversion(Type source, Type target)
+    public static bool HasImplicitConversion(Type source, Type target) =>
+        HasStandardImplicitConversion(source, target) || HasUserDefinedImplicitConversion(source, target);
+
+    /// <summary>
+    /// Determines whether a standard implicit conversion exists from <paramref name="source" />
+    /// to <paramref name="target" />.
+    /// </summary>
+    /// <param name="source">The type to convert from.</param>
+    /// <param name="target">The type to convert to.</param>
+    /// <returns>
+    /// <see langword="true" /> if the conversion exists; otherwise, <see langword="false" />.
+    /// </returns>
+    /// <remarks>
+    /// The identity, numeric, nullable, reference, and boxing conversions are considered.
+    /// </remarks>
+    private static bool HasStandardImplicitConversion(Type source, Type target)
     {
         if (source == target)
             return true;
@@ -195,22 +211,85 @@ internal static class TypeUtils
         if (source.IsNullable() && !target.IsNullable())
             return false;
 
-        return sourceType == targetType
-            || CanConvertPrimitive(sourceType, targetType)
-            || DeclaresImplicitConversion(sourceType, sourceType, targetType)
-            || DeclaresImplicitConversion(targetType, sourceType, targetType);
+        return sourceType == targetType || CanConvertPrimitive(sourceType, targetType);
+    }
 
-        static bool DeclaresImplicitConversion(Type declaringType, Type source, Type target)
+    /// <summary>
+    /// Determines whether a user-defined implicit conversion exists from <paramref name="source" />
+    /// to <paramref name="target" />.
+    /// </summary>
+    /// <param name="source">The type to convert from.</param>
+    /// <param name="target">The type to convert to.</param>
+    /// <returns>
+    /// <see langword="true" /> if an applicable conversion operator or its lifted form exists;
+    /// otherwise, <see langword="false" />.
+    /// </returns>
+    private static bool HasUserDefinedImplicitConversion(Type source, Type target)
+    {
+        //
+        // 10.5.3 Evaluation of user-defined conversions
+        // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/conversions#1053-evaluation-of-user-defined-conversions
+        //
+        // If a standard implicit conversion (§10.4.2) exists from a type A to a type B, and if neither A nor B are
+        // interface_types, then A is said to be encompassed by B, and B is said to encompass A.
+        //
+        // 10.5.4 User-defined implicit conversions
+        // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/conversions#1054-user-defined-implicit-conversions
+        //
+        // * If S or T are nullable value types, let Sᵢ and Tᵢ be their underlying types, otherwise let Sᵢ and Tᵢ
+        //   be S and T, respectively.
+        // * If Sᵢ or Tᵢ are type parameters, let S₀ and T₀ be their effective base classes, otherwise let S₀ and T₀
+        //   be Sᵢ and Tᵢ, respectively.
+        // * Find the set of types, D₁, from which user-defined conversion operators will be considered. This set
+        //   consists of S₀ (if S₀ exists and is a class or struct), the base classes of S₀ (if S₀ exists and is
+        //   a class), and T₀ (if T₀ is a class or struct).
+        // * Find the set of applicable user-defined and lifted conversion operators, U₁. This set consists of
+        //   the user-defined and lifted implicit conversion operators declared by the classes or structs in D₁
+        //   that convert from a type encompassing E to a type encompassed by T.
+        //
+        // 10.6.2 Lifted conversions
+        // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/conversions#1062-lifted-conversions
+        //
+        // Given a user-defined conversion operator that converts from a non-nullable value type S to a non-nullable
+        // value type T, a lifted conversion operator exists that converts from S? to T?.
+        //
+        if (source.IsInterface || target.IsInterface)
+            return false;
+
+        for (var type = source.GetNonNullableType(); type is not null; type = type.BaseType)
+            if (DeclaresApplicableOperator(type))
+                return true;
+
+        return DeclaresApplicableOperator(target.GetNonNullableType());
+
+        bool DeclaresApplicableOperator(Type declaringType)
         {
-            foreach (var method in declaringType.GetMethods(BindingFlags.Public | BindingFlags.Static))
-                if (method.Name == "op_Implicit"
-                    && method.ReturnType == target
-                    && method.GetParameters() is [var parameter]
-                    && parameter.ParameterType == source)
+            const BindingFlags BindingFlags = BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly;
+
+            foreach (var method in declaringType.GetMethods(BindingFlags))
+            {
+                if (method.Name != "op_Implicit" || method.GetParameters() is not [var parameter])
+                    continue;
+
+                var operandType = parameter.ParameterType;
+                var resultType = method.ReturnType;
+
+                if (HasStandardImplicitConversion(source, operandType)
+                    && HasStandardImplicitConversion(resultType, target))
                     return true;
+
+                if (IsLiftable(operandType) && IsLiftable(resultType)
+                    && HasStandardImplicitConversion(source, operandType.MakeNullableType())
+                    && HasStandardImplicitConversion(resultType.MakeNullableType(), target))
+                    return true;
+            }
 
             return false;
         }
+
+        // A ref struct cannot be the underlying type of a nullable type.
+        static bool IsLiftable(Type type) =>
+            type.IsValueType && !type.IsNullable() && !type.IsByRefLike;
     }
 
     /// <summary>
