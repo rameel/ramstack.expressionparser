@@ -150,10 +150,8 @@ internal static class TypeUtils
     /// </returns>
     public static MethodInfo? FindConversionOperator(Type source, Type target)
     {
-        var methods = source.GetMethods(
-            BindingFlags.Public
-            | BindingFlags.NonPublic
-            | BindingFlags.Static);
+        const BindingFlags BindingFlags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
+        var methods = source.GetMethods(BindingFlags);
 
         foreach (var mi in methods)
         {
@@ -165,6 +163,191 @@ internal static class TypeUtils
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Determines whether an implicit conversion exists from <paramref name="source" /> to <paramref name="target" />.
+    /// </summary>
+    /// <param name="source">The type to convert from.</param>
+    /// <param name="target">The type to convert to.</param>
+    /// <returns>
+    /// <see langword="true" /> if the conversion exists; otherwise, <see langword="false" />.
+    /// </returns>
+    /// <remarks>
+    /// The identity, numeric, nullable, reference, and boxing conversions are considered, as well as
+    /// the user-defined implicit conversions and their lifted forms. The most specific conversion operator
+    /// is not determined, so a user-defined conversion that C# rejects as ambiguous is considered to exist.
+    /// </remarks>
+    public static bool HasImplicitConversion(Type source, Type target) =>
+        HasStandardImplicitConversion(source, target) || HasUserDefinedImplicitConversion(source, target);
+
+    /// <summary>
+    /// Determines whether a standard implicit conversion exists from <paramref name="source" />
+    /// to <paramref name="target" />.
+    /// </summary>
+    /// <param name="source">The type to convert from.</param>
+    /// <param name="target">The type to convert to.</param>
+    /// <returns>
+    /// <see langword="true" /> if the conversion exists; otherwise, <see langword="false" />.
+    /// </returns>
+    /// <remarks>
+    /// The identity, numeric, nullable, reference, and boxing conversions are considered.
+    /// </remarks>
+    private static bool HasStandardImplicitConversion(Type source, Type target)
+    {
+        if (source == target)
+            return true;
+
+        var sourceType = source.GetNonNullableType();
+        var targetType = target.GetNonNullableType();
+
+        // Reference and boxing conversions.
+        // A value of a nullable type is boxed as a value of its underlying type.
+        if (!target.IsValueType)
+            return target.IsAssignableFrom(sourceType);
+
+        // A value of a nullable type converts only to a nullable type.
+        // A conversion between the underlying types also applies to their nullable forms.
+        if (source.IsNullable() && !target.IsNullable())
+            return false;
+
+        return sourceType == targetType || CanConvertPrimitive(sourceType, targetType);
+    }
+
+    /// <summary>
+    /// Determines whether a user-defined implicit conversion exists from <paramref name="source" />
+    /// to <paramref name="target" />.
+    /// </summary>
+    /// <param name="source">The type to convert from.</param>
+    /// <param name="target">The type to convert to.</param>
+    /// <returns>
+    /// <see langword="true" /> if an applicable conversion operator or its lifted form exists;
+    /// otherwise, <see langword="false" />.
+    /// </returns>
+    private static bool HasUserDefinedImplicitConversion(Type source, Type target)
+    {
+        //
+        // 10.5.3 Evaluation of user-defined conversions
+        // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/conversions#1053-evaluation-of-user-defined-conversions
+        //
+        // If a standard implicit conversion (§10.4.2) exists from a type A to a type B, and if neither A nor B are
+        // interface_types, then A is said to be encompassed by B, and B is said to encompass A.
+        //
+        // 10.5.4 User-defined implicit conversions
+        // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/conversions#1054-user-defined-implicit-conversions
+        //
+        // * If S or T are nullable value types, let Sᵢ and Tᵢ be their underlying types, otherwise let Sᵢ and Tᵢ
+        //   be S and T, respectively.
+        // * If Sᵢ or Tᵢ are type parameters, let S₀ and T₀ be their effective base classes, otherwise let S₀ and T₀
+        //   be Sᵢ and Tᵢ, respectively.
+        // * Find the set of types, D₁, from which user-defined conversion operators will be considered. This set
+        //   consists of S₀ (if S₀ exists and is a class or struct), the base classes of S₀ (if S₀ exists and is
+        //   a class), and T₀ (if T₀ is a class or struct).
+        // * Find the set of applicable user-defined and lifted conversion operators, U₁. This set consists of
+        //   the user-defined and lifted implicit conversion operators declared by the classes or structs in D₁
+        //   that convert from a type encompassing E to a type encompassed by T.
+        //
+        // 10.6.2 Lifted conversions
+        // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/conversions#1062-lifted-conversions
+        //
+        // Given a user-defined conversion operator that converts from a non-nullable value type S to a non-nullable
+        // value type T, a lifted conversion operator exists that converts from S? to T?.
+        //
+        if (source.IsInterface || target.IsInterface)
+            return false;
+
+        for (var type = source.GetNonNullableType(); type is not null; type = type.BaseType)
+            if (DeclaresApplicableOperator(type))
+                return true;
+
+        return DeclaresApplicableOperator(target.GetNonNullableType());
+
+        bool DeclaresApplicableOperator(Type declaringType)
+        {
+            const BindingFlags BindingFlags = BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly;
+
+            foreach (var method in declaringType.GetMethods(BindingFlags))
+            {
+                if (method.Name != "op_Implicit" || method.GetParameters() is not [var parameter])
+                    continue;
+
+                var operandType = parameter.ParameterType;
+                var resultType = method.ReturnType;
+
+                if (HasStandardImplicitConversion(source, operandType)
+                    && HasStandardImplicitConversion(resultType, target))
+                    return true;
+
+                if (IsLiftable(operandType) && IsLiftable(resultType)
+                    && HasStandardImplicitConversion(source, operandType.MakeNullableType())
+                    && HasStandardImplicitConversion(resultType.MakeNullableType(), target))
+                    return true;
+            }
+
+            return false;
+        }
+
+        // A ref struct cannot be the underlying type of a nullable type.
+        static bool IsLiftable(Type type) =>
+            type.IsValueType && !type.IsNullable() && !type.IsByRefLike;
+    }
+
+    /// <summary>
+    /// Determines whether <paramref name="type1" /> is a better conversion target than <paramref name="type2" />,
+    /// as defined by C# for overload resolution.
+    /// </summary>
+    /// <param name="type1">The first type.</param>
+    /// <param name="type2">The second type.</param>
+    /// <returns>
+    /// <see langword="true" /> if <paramref name="type1" /> is a better conversion target;
+    /// otherwise, <see langword="false" />.
+    /// </returns>
+    public static bool IsBetterConversionTarget(Type type1, Type type2)
+    {
+        //
+        // 12.6.4.7 Better conversion target
+        // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/expressions#12647-better-conversion-target
+        //
+        // Given two types T₁ and T₂, T₁ is a better conversion target than T₂ if one of the following holds:
+        //
+        // * An implicit conversion from T₁ to T₂ exists and no implicit conversion from T₂ to T₁ exists
+        // * T₁ is S₁ or S₁? where S₁ is a signed integral type, and T₂ is S₂ or S₂? where S₂ is an unsigned integral type.
+        //   Specifically:
+        //   * S₁ is sbyte and S₂ is byte, ushort, uint, nuint, or ulong
+        //   * S₁ is short and S₂ is ushort, uint, nuint, or ulong
+        //   * S₁ is int and S₂ is uint, nuint, or ulong
+        //   * S₁ is nint and S₂ is nuint or ulong
+        //   * S₁ is long and S₂ is nuint or ulong
+        //
+        if (HasImplicitConversion(type1, type2) && !HasImplicitConversion(type2, type1))
+            return true;
+
+        var s1 = type1.GetNonNullableType();
+        var s2 = type2.GetNonNullableType();
+
+        if (s1 == typeof(sbyte))
+            return s2 == typeof(byte)
+                || s2 == typeof(ushort)
+                || s2 == typeof(uint)
+                || s2 == typeof(nuint)
+                || s2 == typeof(ulong);
+
+        if (s1 == typeof(short))
+            return s2 == typeof(ushort)
+                || s2 == typeof(uint)
+                || s2 == typeof(nuint)
+                || s2 == typeof(ulong);
+
+        if (s1 == typeof(int))
+            return s2 == typeof(uint)
+                || s2 == typeof(nuint)
+                || s2 == typeof(ulong);
+
+        if (s1 == typeof(nint) || s1 == typeof(long))
+            return s2 == typeof(nuint)
+                || s2 == typeof(ulong);
+
+        return false;
     }
 
     #region Inner type: Primitives
