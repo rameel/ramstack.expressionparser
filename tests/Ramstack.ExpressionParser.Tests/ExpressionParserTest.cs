@@ -1,7 +1,6 @@
 using System.Globalization;
 using System.Linq.Expressions;
 using System.Numerics;
-using System.Reflection;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 
@@ -193,6 +192,19 @@ public class ExpressionParserTest
             yield return Case("NullableSpan * null", typeof(TimeSpan?), null);
             yield return Case("NullableBigInteger < null", typeof(bool), false);
 
+            // C# applies the operator with the parameters Marker and Marker? in its normal form, and for the operator
+            // with the parameters Stamp? and StampNote?, converts the operand to Stamp?.
+            yield return Case("Marker == null", typeof(bool), true);
+            yield return Case("Marker != null", typeof(bool), false);
+            yield return Case("Stamp + null", typeof(Stamp), new Stamp(1));
+            yield return Case("null + Stamp", typeof(Stamp), new Stamp(1));
+
+            // The null literal has no type, so C# applies the lifted operator of Score, not the operator of Bonus
+            // with the parameters Score? and Bonus?.
+            yield return Case("Score + null", typeof(Score?), null);
+            yield return Case("null + Score", typeof(Score?), null);
+            yield return Case("NullableScore + null", typeof(Score?), null);
+
             static TestCaseData Case(string expression, Type type, object? expected) =>
                 new(expression, type, expected);
         }
@@ -224,6 +236,13 @@ public class ExpressionParserTest
             yield return Case("Label + null", c => c.Label + null);
             yield return Case("NullableLabel + null", c => c.NullableLabel + null);
             yield return Case("Chain + null", c => c.Chain + null);
+            yield return Case("Score + null", c => c.Score + null);
+            yield return Case("null + NullableScore", c => null + c.NullableScore);
+            yield return Case("Marker == null", c => c.Marker == null);
+            yield return Case("Marker + null", c => c.Marker + null);
+            yield return Case("null + Marker", c => null + c.Marker);
+            yield return Case("Stamp + null", c => c.Stamp + null);
+            yield return Case("null + Stamp", c => null + c.Stamp);
 
             // A user-defined implicit conversion makes the conversion of the null literal to one parameter type better
             // than to the other: Pass? converts to PassText, Draft converts to Document through the operator of its
@@ -913,24 +932,6 @@ public class ExpressionParserTest
     [TestCase("Chars == null", "Operator '==' cannot be applied to operands of type 'System.ReadOnlySpan`1[System.Char]' and 'System.Object'.")]
     [TestCase("Fragment + null", "Operator '+' cannot be applied to operands of type 'Ramstack.Parsing.ExpressionParserTest+Fragment' and 'System.Object'.")]
     public void Parse_NullLiteralOppositeRefStructOperand_ReturnsError(string expression, string expected)
-    {
-        var parameter = Expression.Parameter(typeof(NullableContext), "c");
-        var result = ExpressionParser.Parse(expression, new ContextAwareBinder(parameter));
-
-        Assert.That(result.Success, Is.False);
-        Assert.That(result.ErrorMessage, Is.EqualTo(expected));
-    }
-
-    // C# applies the operators with parameters Marker and Marker? or int?, and Stamp? and StampNote, but an operand
-    // of the struct type is converted to its nullable form only opposite a nullable operand, so the operators are not
-    // supported. The operators that take object or are declared in StampNote, which C# does not select, are not
-    // applied instead.
-    [TestCase("Marker == null", "Operator '==' cannot be applied to operands of type 'Ramstack.Parsing.ExpressionParserTest+Marker' and 'System.Object'.")]
-    [TestCase("Marker + null", "Operator '+' cannot be applied to operands of type 'Ramstack.Parsing.ExpressionParserTest+Marker' and 'System.Object'.")]
-    [TestCase("null + Marker", "Operator '+' cannot be applied to operands of type 'System.Object' and 'Ramstack.Parsing.ExpressionParserTest+Marker'.")]
-    [TestCase("Stamp + null", "Operator '+' cannot be applied to operands of type 'Ramstack.Parsing.ExpressionParserTest+Stamp' and 'System.Object'.")]
-    [TestCase("null + Stamp", "Operator '+' cannot be applied to operands of type 'System.Object' and 'Ramstack.Parsing.ExpressionParserTest+Stamp'.")]
-    public void Parse_NullLiteralOppositeStructWithNullableParameter_ReturnsError(string expression, string expected)
     {
         var parameter = Expression.Parameter(typeof(NullableContext), "c");
         var result = ExpressionParser.Parse(expression, new ContextAwareBinder(parameter));
@@ -1672,6 +1673,8 @@ public class ExpressionParserTest
         public Folder Folder { get; }
         public Thermometer Thermometer { get; }
         public Slot Slot { get; }
+        public Score Score { get; }
+        public Score? NullableScore { get; } = new(1);
         public static ReadOnlySpan<char> Chars => "abc";
     }
 
@@ -1706,10 +1709,10 @@ public class ExpressionParserTest
 
         // For the null literal, C# selects the operators above, since Marker? and int? convert to object.
         public static bool operator ==(Marker x, object? y) =>
-            true;
+            false;
 
         public static bool operator !=(Marker x, object? y) =>
-            false;
+            true;
 
         public static Marker operator +(Marker x, object? y) =>
             x;
@@ -1896,6 +1899,25 @@ public class ExpressionParserTest
     {
         public static implicit operator string(Token token) =>
             "";
+    }
+
+    public readonly record struct Score(int Value)
+    {
+        public static Score operator +(Score x, Bonus y) =>
+            new(x.Value + y.Value);
+
+        public static Score operator +(Bonus x, Score y) =>
+            new(x.Value + y.Value);
+    }
+
+    // The null literal has no type, so C# does not consider these operators for Score and null.
+    public readonly record struct Bonus(int Value)
+    {
+        public static Score? operator +(Score? x, Bonus? y) =>
+            new Score(-1);
+
+        public static Score? operator +(Bonus? x, Score? y) =>
+            new Score(-1);
     }
 
     public enum ByteLevel : byte

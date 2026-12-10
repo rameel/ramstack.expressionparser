@@ -64,7 +64,7 @@ public partial class ExpressionBuilder(Binder binder) : ExprVisitor<Expression>
         var lhsType = lhs.Type;
         var rhsType = rhs.Type;
 
-        ApplyNullLiteralConversion(expr, ref lhs, ref rhs);
+        var method = ApplyNullLiteralConversion(expr, ref lhs, ref rhs);
         ApplyEnumZeroConversion(expr, ref lhs, ref rhs);
 
         switch (expr.Operator.Name)
@@ -87,7 +87,12 @@ public partial class ExpressionBuilder(Binder binder) : ExprVisitor<Expression>
 
         try
         {
-            return ApplyBinaryExpression(expr.Operator, factory, lhs, rhs);
+            // The user-defined operator selected for the null literal is applied as is. Expression would select
+            // an operator by the types of the converted operands and could find one declared in the type
+            // of the literal, which C# does not consider, since the literal has no type.
+            return method is null
+                ? ApplyBinaryExpression(expr.Operator, factory, lhs, rhs)
+                : ApplyUserDefinedOperator(expr.Operator, method, lhs, rhs);
         }
         catch (Exception e) when (e is not ParseErrorException)
         {
