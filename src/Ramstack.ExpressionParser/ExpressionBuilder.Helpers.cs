@@ -338,29 +338,42 @@ partial class ExpressionBuilder
     /// <summary>
     /// Converts the null literal opposite an operand of a value type to the parameter type of the operator
     /// that C# selects for it, usually the nullable form of a value type in the lifted form of the operator.
+    /// For a user-defined operator, the other operand is converted to its parameter type as well.
     /// </summary>
     /// <param name="expr">The binary expression.</param>
     /// <param name="lhs">The expression of the left operand.</param>
     /// <param name="rhs">The expression of the right operand.</param>
-    private static void ApplyNullLiteralConversion(Expr.Binary expr, ref Expression lhs, ref Expression rhs)
+    /// <returns>
+    /// The user-defined operator that C# selects, or <see langword="null" /> if the operator is selected
+    /// by the types of the operands.
+    /// </returns>
+    private static MethodInfo? ApplyNullLiteralConversion(Expr.Binary expr, ref Expression lhs, ref Expression rhs)
     {
-        if (IsNullLiteral(expr.Right) && GetNullLiteralType(expr.Operator, lhs.Type, isNullOnRight: true) is { } rhsType)
-            rhs = Expression.Constant(null, rhsType);
-        else if (IsNullLiteral(expr.Left) && GetNullLiteralType(expr.Operator, rhs.Type, isNullOnRight: false) is { } lhsType)
-            lhs = Expression.Constant(null, lhsType);
+        if (IsNullLiteral(expr.Right))
+            return ApplyNullLiteralConversion(expr.Operator, ref lhs, ref rhs, isNullOnRight: true);
+
+        if (IsNullLiteral(expr.Left))
+            return ApplyNullLiteralConversion(expr.Operator, ref rhs, ref lhs, isNullOnRight: false);
+
+        return null;
     }
 
     /// <summary>
-    /// Returns the type to which the null literal is converted opposite an operand of the specified type.
+    /// Converts the null literal opposite an operand of a value type to the parameter type of the operator
+    /// that C# selects for it, and for a user-defined operator, the other operand as well.
     /// </summary>
     /// <param name="op">The <see cref="Identifier" /> representing the operator.</param>
-    /// <param name="operandType">The type of the other operand.</param>
+    /// <param name="operand">The expression of the other operand.</param>
+    /// <param name="literal">The expression of the null literal.</param>
     /// <param name="isNullOnRight"><see langword="true" /> if the null literal is the right operand.</param>
     /// <returns>
-    /// The type of the null literal, or <see langword="null" /> to leave the literal unchanged.
+    /// The user-defined operator that C# selects, or <see langword="null" /> if the operator is selected
+    /// by the types of the operands.
     /// </returns>
-    private static Type? GetNullLiteralType(Identifier op, Type operandType, bool isNullOnRight)
+    private static MethodInfo? ApplyNullLiteralConversion(Identifier op, ref Expression operand, ref Expression literal, bool isNullOnRight)
     {
+        var operandType = operand.Type;
+
         // Reflection reports void as a value type, but it has no nullable form, and an operator cannot be applied
         // to it, so the literal is left unchanged.
         if (!operandType.IsValueType || operandType == typeof(void))
@@ -370,7 +383,12 @@ partial class ExpressionBuilder
         // is nullable, since 'x ?? null' and 'null ?? x' are valid only for such an x; '&&' and '||' then reject
         // the literal in the conversion to bool.
         if (op.Name is "??" or "&&" or "||")
-            return operandType.IsNullable() ? operandType : null;
+        {
+            if (operandType.IsNullable())
+                literal = Expression.Constant(null, operandType);
+
+            return null;
+        }
 
         var type = operandType.GetNonNullableType();
 
@@ -378,37 +396,131 @@ partial class ExpressionBuilder
         // and bool and enum types.
         if (TypeUtils.IsNumeric(type) || type == typeof(bool) || type.IsEnum)
         {
-            // The predefined operators have lifted forms, and the null literal converts to their nullable operand.
-            // The count of a shift operator is of type int, and with the literal on the left, as in 'null << x',
-            // the operator for int is selected as well.
-            if (op.Name is "<<" or ">>" or ">>>")
-                return typeof(int?);
-
-            // The operators for a type T usually take two operands of type T, so the literal takes T?. A small integral
-            // type or char is promoted to int, so the literal takes int?. For an enum type E, only E + U and U + E
-            // are defined, so in 'x + null' the literal takes the nullable form of the underlying type U.
-            if (IsPromotedToInt32(type))
-                type = typeof(int);
-            else if (op.Name == "+" && type.IsEnum)
-                type = type.GetEnumUnderlyingType();
-
-            return type.MakeNullableType();
+            literal = Expression.Constant(null, GetPredefinedOperatorNullLiteralType(op, type));
+            return null;
         }
 
-        return GetUserDefinedOperatorNullLiteralType(op, operandType, isNullOnRight);
+        if (SelectUserDefinedOperator(op, operandType, isNullOnRight) is not { } candidate)
+        {
+            // If no operator applies, C# accepts 'x == null' and 'x != null' for x of a nullable value type and checks
+            // whether x has a value. The literal takes the type of x, and Expression.Equal builds that check,
+            // except that it applies an equality operator of the struct whose result is not bool, which C# does not lift.
+            if (op.Name is "==" or "!=" && operandType.IsNullable())
+                literal = Expression.Constant(null, operandType);
+
+            return null;
+        }
+
+        var converted = ConvertOperand(operand, candidate.OperandType);
+        if (converted is null)
+        {
+            // C# also applies a conversion that requires another conversion before the conversion operator,
+            // such as from S to S? for an operator that converts from S?, but it is not supported.
+            var (left, right) = isNullOnRight ? (operandType, typeof(object)) : (typeof(object), operandType);
+            Error.NonApplicableBinaryOperator(op, left, right);
+        }
+
+        operand = converted;
+        literal = ConvertNullLiteral(candidate.LiteralType);
+        return candidate.Method;
     }
 
     /// <summary>
-    /// Returns the type to which the null literal is converted opposite an operand of a struct type
-    /// whose operators are user-defined.
+    /// Converts the operand of a struct type to the parameter type of the user-defined operator
+    /// selected for it and the null literal.
+    /// </summary>
+    /// <param name="operand">The expression of the operand, of a struct type or its nullable form.</param>
+    /// <param name="type">The parameter type, to which the operand converts implicitly.</param>
+    /// <returns>
+    /// The converted operand, or <see langword="null" /> if the conversion is not supported.
+    /// </returns>
+    private static Expression? ConvertOperand(Expression operand, Type type)
+    {
+        if (operand.Type == type)
+            return operand;
+
+        // A value of a struct type converts to its nullable form, and it is boxed for a reference type.
+        if (TypeUtils.HasStandardImplicitConversion(operand.Type, type))
+            return Expression.Convert(operand, type);
+
+        var operators = TypeUtils.FindImplicitConversionOperators(operand.Type, type);
+        if (operators.Count == 0)
+            return null;
+
+        if (operators.Count > 1)
+            Error.AmbiguousMatch(operators);
+
+        // As in C#, an operator that converts S to T is followed by the conversion to T? for a parameter of type T?,
+        // and for an operand of type S?, Expression applies the operator in its lifted form.
+        var method = operators[0];
+        if (method.ReturnType != type && method.GetParameters()[0].ParameterType == operand.Type)
+            return Expression.Convert(Expression.Convert(operand, method.ReturnType, method), type);
+
+        return Expression.Convert(operand, type, method);
+    }
+
+    /// <summary>
+    /// Returns the null literal converted to the parameter type of a user-defined operator.
+    /// </summary>
+    /// <param name="type">The parameter type: a reference type, a nullable value type, or a non-nullable value type
+    /// with a user-defined implicit conversion from the null literal.</param>
+    /// <returns>
+    /// The expression of the converted null literal.
+    /// </returns>
+    private static Expression ConvertNullLiteral(Type type)
+    {
+        if (!type.IsValueType || type.IsNullable())
+            return Expression.Constant(null, type);
+
+        // As in C#, an ambiguous conversion of the null literal does not prevent the selection of the operator,
+        // but the operator cannot be applied.
+        var operators = TypeUtils.FindNullLiteralConversionOperators(type);
+        if (operators.Count > 1)
+            Error.AmbiguousMatch(operators);
+
+        var method = operators[0];
+        var source = method.GetParameters()[0].ParameterType;
+
+        return Expression.Convert(Expression.Constant(null, source), type, method);
+    }
+
+    /// <summary>
+    /// Returns the type to which the null literal is converted opposite an operand of a type with predefined operators.
+    /// </summary>
+    /// <param name="op">The <see cref="Identifier" /> representing the operator.</param>
+    /// <param name="type">The non-nullable type of the other operand: a numeric type, <see cref="bool" />, or an enum type.</param>
+    /// <returns>
+    /// The type of the null literal.
+    /// </returns>
+    private static Type GetPredefinedOperatorNullLiteralType(Identifier op, Type type)
+    {
+        // The predefined operators have lifted forms, and the null literal converts to their nullable operand.
+        // The count of a shift operator is of type int, and with the literal on the left, as in 'null << x',
+        // the operator for int is selected as well.
+        if (op.Name is "<<" or ">>" or ">>>")
+            return typeof(int?);
+
+        // The operators for a type T usually take two operands of type T, so the literal takes T?. A small integral
+        // type or char is promoted to int, so the literal takes int?. For an enum type E, only E + U and U + E
+        // are defined, so in 'x + null' the literal takes the nullable form of the underlying type U.
+        if (IsPromotedToInt32(type))
+            type = typeof(int);
+        else if (op.Name == "+" && type.IsEnum)
+            type = type.GetEnumUnderlyingType();
+
+        return type.MakeNullableType();
+    }
+
+    /// <summary>
+    /// Selects the user-defined operator that C# applies to an operand of a struct type and the null literal.
     /// </summary>
     /// <param name="op">The <see cref="Identifier" /> representing the operator.</param>
     /// <param name="operandType">The type of the other operand, a struct type or its nullable form.</param>
     /// <param name="isNullOnRight"><see langword="true" /> if the null literal is the right operand.</param>
     /// <returns>
-    /// The type of the null literal, or <see langword="null" /> to leave the literal unchanged.
+    /// The selected operator, or <see langword="null" /> if the struct type declares no applicable operator.
     /// </returns>
-    private static Type? GetUserDefinedOperatorNullLiteralType(Identifier op, Type operandType, bool isNullOnRight)
+    private static OperatorCandidate? SelectUserDefinedOperator(Identifier op, Type operandType, bool isNullOnRight)
     {
         //
         // 12.4.6 Candidate user-defined operators
@@ -431,19 +543,18 @@ partial class ExpressionBuilder
         //
 
         // The null literal has no type, so only the struct S provides candidate operators. An operator applies
-        // in its normal form if the struct operand converts to its parameter, S to S or S? and S? only to S?,
-        // and the other parameter accepts null. It applies in its lifted form if both parameters are
-        // non-nullable value types, and the parameter for the struct operand is S.
+        // in its normal form if the struct operand converts implicitly to its parameter, and the null literal
+        // converts to the other parameter: a reference type, a nullable value type, or a struct with
+        // a user-defined implicit conversion from such a type. It applies in its lifted form if both parameters
+        // are non-nullable value types, and the struct operand converts to the nullable form of its parameter.
+        // A ref struct cannot be the underlying type of a nullable type, so an operator with an operand or result
+        // of such a type has no lifted form.
         var name = GetOperatorMethodName(op.Name);
         if (name is null)
             return null;
 
         var type = operandType.GetNonNullableType();
         var isComparison = op.Name is "<" or ">" or "<=" or ">=" or "==" or "!=";
-
-        // A ref struct cannot be the underlying type of a nullable type, so it has no nullable form,
-        // and an operator with an operand or result of such a type has no lifted form.
-        var nullableType = type.IsByRefLike ? null : type.MakeNullableType();
 
         var candidates = new List<OperatorCandidate>();
 
@@ -460,15 +571,29 @@ partial class ExpressionBuilder
             var literalParameterType = parameters[isNullOnRight ? 1 : 0].ParameterType;
 
             // Parameters passed by reference, as with the 'in' modifier, are not supported.
-            if (literalParameterType.IsByRef || literalParameterType.IsPointer)
+            if (operandParameterType.IsByRef || operandParameterType.IsPointer
+                || literalParameterType.IsByRef || literalParameterType.IsPointer)
                 continue;
+
+            var isOperandApplicable = TypeUtils.HasImplicitConversion(operandType, operandParameterType);
 
             if (!literalParameterType.IsValueType || literalParameterType.IsNullable())
             {
-                if (operandParameterType == operandType || operandParameterType == nullableType)
+                if (isOperandApplicable)
                     candidates.Add(new(method, operandParameterType, literalParameterType, IsLifted: false));
+
+                continue;
             }
-            else if (nullableType is not null && operandParameterType == type && !literalParameterType.IsByRefLike)
+
+            // An expression tree cannot contain a value of a ref struct type, and C# rejects such expressions as well.
+            if (literalParameterType.IsByRefLike)
+                continue;
+
+            // The null literal converts to a non-nullable value type only through a user-defined implicit conversion.
+            if (isOperandApplicable && TypeUtils.FindNullLiteralConversionOperators(literalParameterType).Count != 0)
+                candidates.Add(new(method, operandParameterType, literalParameterType, IsLifted: false));
+
+            if (operandParameterType.IsValueType && !operandParameterType.IsByRefLike && !operandParameterType.IsNullable())
             {
                 var returnType = method.ReturnType;
                 var hasLiftedForm = !isComparison
@@ -477,47 +602,32 @@ partial class ExpressionBuilder
 
                 // The C# compiler lifts the equality operators only if both operand types are the same,
                 // so 'x == null' ignores operators such as BigInteger == long.
-                if (hasLiftedForm && (op.Name is not ("==" or "!=") || literalParameterType == type))
-                    candidates.Add(new(method, nullableType, literalParameterType.MakeNullableType(), IsLifted: true));
+                if (hasLiftedForm && (op.Name is not ("==" or "!=") || literalParameterType == operandParameterType))
+                {
+                    var liftedOperandType = operandParameterType.MakeNullableType();
+
+                    if (TypeUtils.HasImplicitConversion(operandType, liftedOperandType))
+                        candidates.Add(new(method, liftedOperandType, literalParameterType.MakeNullableType(), IsLifted: true));
+                }
             }
         }
 
         if (candidates.Count == 0)
-        {
-            // If no operator applies, C# accepts 'x == null' and 'x != null' for x of a nullable value type and checks
-            // whether x has a value. The literal takes the type of x, and Expression.Equal builds that check,
-            // except that it applies an equality operator of the struct whose result is not bool, which C# does not lift.
-            if (op.Name is "==" or "!=" && operandType.IsNullable())
-                return operandType;
-
             return null;
-        }
-
-        var (left, right) = isNullOnRight ? (operandType, typeof(object)) : (typeof(object), operandType);
 
         // As in the C# compiler, the operator cannot be applied if every candidate is worse than another one,
         // and the choice is ambiguous if several candidates remain.
         var operators = SelectBestOperators(candidates, operandType);
         if (operators.Count == 0)
+        {
+            var (left, right) = isNullOnRight ? (operandType, typeof(object)) : (typeof(object), operandType);
             Error.NonApplicableBinaryOperator(op, left, right);
+        }
 
         if (operators.Count > 1)
             Error.AmbiguousMatch(operators.Select(c => c.Method));
 
-        var best = operators[0];
-
-        //
-        // ApplyBinaryExpression converts an operand of a non-nullable value type to its nullable form only if
-        // the other operand is nullable. So for an operand of type S, an operator whose parameters are S and
-        // a nullable type, or S? and a reference type, cannot be applied: Expression would select another operator,
-        // possibly one declared in the type of the literal, which C# does not consider, or check for null instead.
-        // With the literal of type object, Expression could still select an operator that takes object,
-        // so the operator is rejected here.
-        //
-        if (operandType == type && best.OperandType.IsNullable() != best.LiteralType.IsNullable())
-            Error.NonApplicableBinaryOperator(op, left, right);
-
-        return best.LiteralType;
+        return operators[0];
 
         // Shift operators are omitted, since only the predefined shift operators are supported.
         static string? GetOperatorMethodName(string op)
@@ -940,6 +1050,42 @@ partial class ExpressionBuilder
         }
 
         return apply(lhs, rhs);
+    }
+
+    /// <summary>
+    /// Applies the specified user-defined operator to operands of its parameter types
+    /// or, in its lifted form, of their nullable forms.
+    /// </summary>
+    /// <param name="op">The <see cref="Identifier" /> representing the operator.</param>
+    /// <param name="method">The method that implements the operator.</param>
+    /// <param name="lhs">The expression of the left operand.</param>
+    /// <param name="rhs">The expression of the right operand.</param>
+    /// <returns>
+    /// The <see cref="BinaryExpression" /> that applies the operator.
+    /// </returns>
+    private static BinaryExpression ApplyUserDefinedOperator(Identifier op, MethodInfo method, Expression lhs, Expression rhs)
+    {
+        var nodeType = op.Name switch
+        {
+            "+" => ExpressionType.Add,
+            "-" => ExpressionType.Subtract,
+            "*" => ExpressionType.Multiply,
+            "/" => ExpressionType.Divide,
+            "%" => ExpressionType.Modulo,
+            "&" => ExpressionType.And,
+            "|" => ExpressionType.Or,
+            "^" => ExpressionType.ExclusiveOr,
+            "<" => ExpressionType.LessThan,
+            ">" => ExpressionType.GreaterThan,
+            "<=" => ExpressionType.LessThanOrEqual,
+            ">=" => ExpressionType.GreaterThanOrEqual,
+            "==" => ExpressionType.Equal,
+            "!=" => ExpressionType.NotEqual,
+            _ => throw new NotSupportedException($"Operator '{op.Name}' is not supported.")
+        };
+
+        // As in C#, the lifted forms of the equality and relational operators return bool rather than bool?.
+        return Expression.MakeBinary(nodeType, lhs, rhs, liftToNull: false, method);
     }
 
     /// <summary>
