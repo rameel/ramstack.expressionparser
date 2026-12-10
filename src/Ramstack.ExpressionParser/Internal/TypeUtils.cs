@@ -293,6 +293,73 @@ internal static class TypeUtils
     }
 
     /// <summary>
+    /// Finds the user-defined implicit conversion operator that converts the null literal to a non-nullable value type.
+    /// </summary>
+    /// <param name="type">The non-nullable value type to convert to.</param>
+    /// <returns>
+    /// The conversion operator that C# applies, several operators if the conversion is ambiguous, or none
+    /// if the null literal does not convert to <paramref name="type" />.
+    /// </returns>
+    public static List<MethodInfo> FindNullLiteralConversionOperators(Type type)
+    {
+        //
+        // 10.5.4 User-defined implicit conversions
+        // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/conversions#1054-user-defined-implicit-conversions
+        //
+        // * Find the set of types, D₁, from which user-defined conversion operators will be considered. This set
+        //   consists of S₀ (if S₀ exists and is a class or struct), the base classes of S₀ (if S₀ exists and is
+        //   a class), and T₀ (if T₀ is a class or struct).
+        // * Find the set of applicable user-defined and lifted conversion operators, U₁. This set consists of
+        //   the user-defined and lifted implicit conversion operators declared by the classes or structs in D₁
+        //   that convert from a type encompassing E to a type encompassed by T.
+        // * Find the most-specific source type, Sₓ, of the operators in U:
+        //   * If S exists and any of the operators in U convert from S, then Sₓ is S.
+        //   * Otherwise, Sₓ is the most-encompassed type in the combined set of source types of the operators in U.
+        //     If exactly one most-encompassed type cannot be found, then the conversion is ambiguous and
+        //     a compile-time error occurs.
+        //
+
+        // The null literal has no type, so only the operators declared in T are considered. Of the types other than
+        // interfaces, the null literal converts to reference types and nullable value types, and only T converts
+        // to T, so the operator converts from such a type to T. A lifted operator converts to T?, which does not
+        // convert to T.
+        const BindingFlags BindingFlags = BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly;
+
+        var operators = new List<MethodInfo>();
+
+        foreach (var method in type.GetMethods(BindingFlags))
+        {
+            if (method.Name != "op_Implicit" || method.ReturnType != type || method.GetParameters() is not [var parameter])
+                continue;
+
+            // Parameters passed by reference, as with the 'in' modifier, are not supported.
+            var source = parameter.ParameterType;
+            var acceptsNull = source.IsValueType
+                ? source.IsNullable()
+                : !source.IsInterface && !source.IsByRef && !source.IsPointer;
+
+            if (acceptsNull)
+                operators.Add(method);
+        }
+
+        if (operators.Count < 2)
+            return operators;
+
+        // The most-encompassed source type converts to each of the others.
+        foreach (var method in operators)
+            if (operators.TrueForAll(m => HasStandardImplicitConversion(GetSourceType(method), GetSourceType(m))))
+                return [method];
+
+        // The conversion is ambiguous. A conversion from a type to which another source type converts is not returned,
+        // since the conversion from that other type is more specific.
+        return operators.FindAll(m1 =>
+            !operators.Exists(m2 => m1 != m2 && HasStandardImplicitConversion(GetSourceType(m2), GetSourceType(m1))));
+
+        static Type GetSourceType(MethodInfo method) =>
+            method.GetParameters()[0].ParameterType;
+    }
+
+    /// <summary>
     /// Determines whether <paramref name="type1" /> is a better conversion target than <paramref name="type2" />,
     /// as defined by C# for overload resolution.
     /// </summary>

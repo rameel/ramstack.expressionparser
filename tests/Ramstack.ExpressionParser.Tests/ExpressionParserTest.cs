@@ -205,6 +205,21 @@ public class ExpressionParserTest
             yield return Case("null + Score", typeof(Score?), null);
             yield return Case("NullableScore + null", typeof(Score?), null);
 
+            // The null literal converts to a struct through a user-defined implicit conversion from a reference
+            // or nullable type, so C# applies the operator in its normal form rather than the lifted one. Of
+            // the conversions from int? and long?, C# applies the one from int?, since int? converts to long?.
+            // An operand of type Tag? does not convert to Tag, so C# applies the lifted operator to it.
+            yield return Case("Segment == null", typeof(bool), true);
+            yield return Case("null != Segment", typeof(bool), false);
+            yield return Case("Tag + null", typeof(Tag), new Tag("a<null>"));
+            yield return Case("null + Tag", typeof(Tag), new Tag("<null>a"));
+            yield return Case("NullableTag + null", typeof(Tag?), null);
+            yield return Case("Grade + null", typeof(Grade), new Grade(0));
+
+            // The conversion of the null literal to Pin is ambiguous, but the conversion to string is better,
+            // so C# applies the operator with the parameter of type string.
+            yield return Case("Pin - null", typeof(Pin), new Pin(2));
+
             static TestCaseData Case(string expression, Type type, object? expected) =>
                 new(expression, type, expected);
         }
@@ -250,6 +265,16 @@ public class ExpressionParserTest
             yield return Case("NullablePass + null", c => c.NullablePass + null);
             yield return Case("Folder + null", c => c.Folder + null);
             yield return Case("Thermometer + null", c => c.Thermometer + null);
+
+            // The null literal converts to a struct through a user-defined implicit conversion. The conversion
+            // operator of ArraySegment<T> takes a non-nullable array, hence the null-forgiving operator.
+            yield return Case("Segment == null", c => c.Segment == null!);
+            yield return Case("null != Segment", c => null! != c.Segment);
+            yield return Case("Tag + null", c => c.Tag + null);
+            yield return Case("null + Tag", c => null + c.Tag);
+            yield return Case("NullableTag + null", c => c.NullableTag + null);
+            yield return Case("Grade + null", c => c.Grade + null);
+            yield return Case("Pin - null", c => c.Pin - null);
             #pragma warning restore CS0458, CS0464, CS0472, CS8073
 
             static TestCaseData Case<T>(string expression, Expression<Func<NullableContext, T>> expected) =>
@@ -975,6 +1000,24 @@ public class ExpressionParserTest
         Assert.That(lines[1..], Is.EquivalentTo(expected));
     }
 
+    [Test]
+    public void Parse_NullLiteralWithAmbiguousConversion_ListsMostSpecificConversionOperators()
+    {
+        var parameter = Expression.Parameter(typeof(NullableContext), "c");
+        var result = ExpressionParser.Parse("Pin + null", new ContextAwareBinder(parameter));
+
+        // The conversion from Paper is not listed, since Draft converts to Paper.
+        var expected = new[] { typeof(string), typeof(Draft) }
+            .Select(type => typeof(Pin).GetMethod("op_Implicit", [type])!)
+            .Select(method => $"{method} (in {method.DeclaringType})");
+
+        Assert.That(result.Success, Is.False);
+
+        var lines = result.ErrorMessage!.Split("\r\n    ");
+        Assert.That(lines[0], Is.EqualTo("Ambiguous match found:"));
+        Assert.That(lines[1..], Is.EquivalentTo(expected));
+    }
+
     [TestCase("Day + ByteValue", typeof(DayOfWeek), DayOfWeek.Saturday)]
     [TestCase("ShortValue + Day", typeof(DayOfWeek), DayOfWeek.Saturday)]
     [TestCase("Day + CharValue", typeof(DayOfWeek), (DayOfWeek)102)]
@@ -1675,6 +1718,11 @@ public class ExpressionParserTest
         public Slot Slot { get; }
         public Score Score { get; }
         public Score? NullableScore { get; } = new(1);
+        public ArraySegment<int> Segment { get; }
+        public Tag Tag { get; } = new("a");
+        public Tag? NullableTag { get; } = new("a");
+        public Grade Grade { get; } = new(1);
+        public Pin Pin { get; }
         public static ReadOnlySpan<char> Chars => "abc";
     }
 
@@ -1918,6 +1966,50 @@ public class ExpressionParserTest
 
         public static Score? operator +(Bonus? x, Score? y) =>
             new Score(-1);
+    }
+
+    public readonly record struct Tag(string? Text)
+    {
+        public static implicit operator Tag(string? text) =>
+            new(text ?? "<null>");
+
+        public static Tag operator +(Tag x, Tag y) =>
+            new(x.Text + y.Text);
+    }
+
+    public readonly record struct Grade(int Value)
+    {
+        public static implicit operator Grade(int? value) =>
+            new(value ?? -1);
+
+        public static implicit operator Grade(long? value) =>
+            new(-2);
+
+        public static Grade operator +(Grade x, Grade y) =>
+            new(x.Value + y.Value);
+    }
+
+    // The null literal converts to string, Draft, and Paper, and neither string nor Draft converts to the other,
+    // so the conversion of the null literal to Pin is ambiguous.
+    public readonly record struct Pin(int Value)
+    {
+        public static implicit operator Pin(string? text) =>
+            new(1);
+
+        public static implicit operator Pin(Draft? draft) =>
+            new(2);
+
+        public static implicit operator Pin(Paper? paper) =>
+            new(3);
+
+        public static Pin operator +(Pin x, Pin y) =>
+            x;
+
+        public static Pin operator -(Pin x, Pin y) =>
+            new(1);
+
+        public static Pin operator -(Pin x, string? y) =>
+            new(2);
     }
 
     public enum ByteLevel : byte

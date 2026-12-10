@@ -414,8 +414,33 @@ partial class ExpressionBuilder
         if (operandType != candidate.OperandType)
             operand = Expression.Convert(operand, candidate.OperandType);
 
-        literal = Expression.Constant(null, candidate.LiteralType);
+        literal = ConvertNullLiteral(candidate.LiteralType);
         return candidate.Method;
+    }
+
+    /// <summary>
+    /// Returns the null literal converted to the parameter type of a user-defined operator.
+    /// </summary>
+    /// <param name="type">The parameter type: a reference type, a nullable value type, or a non-nullable value type
+    /// with a user-defined implicit conversion from the null literal.</param>
+    /// <returns>
+    /// The expression of the converted null literal.
+    /// </returns>
+    private static Expression ConvertNullLiteral(Type type)
+    {
+        if (!type.IsValueType || type.IsNullable())
+            return Expression.Constant(null, type);
+
+        // As in C#, an ambiguous conversion of the null literal does not prevent the selection of the operator,
+        // but the operator cannot be applied.
+        var operators = TypeUtils.FindNullLiteralConversionOperators(type);
+        if (operators.Count > 1)
+            Error.AmbiguousMatch(operators);
+
+        var method = operators[0];
+        var source = method.GetParameters()[0].ParameterType;
+
+        return Expression.Convert(Expression.Constant(null, source), type, method);
     }
 
     /// <summary>
@@ -478,8 +503,9 @@ partial class ExpressionBuilder
 
         // The null literal has no type, so only the struct S provides candidate operators. An operator applies
         // in its normal form if the struct operand converts to its parameter, S to S or S? and S? only to S?,
-        // and the other parameter accepts null. It applies in its lifted form if both parameters are
-        // non-nullable value types, and the parameter for the struct operand is S.
+        // and the null literal converts to the other parameter: a reference type, a nullable value type,
+        // or a struct with a user-defined implicit conversion from such a type. It applies in its lifted form
+        // if both parameters are non-nullable value types, and the parameter for the struct operand is S.
         var name = GetOperatorMethodName(op.Name);
         if (name is null)
             return null;
@@ -509,12 +535,25 @@ partial class ExpressionBuilder
             if (literalParameterType.IsByRef || literalParameterType.IsPointer)
                 continue;
 
+            var isOperandApplicable = operandParameterType == operandType || operandParameterType == nullableType;
+
             if (!literalParameterType.IsValueType || literalParameterType.IsNullable())
             {
-                if (operandParameterType == operandType || operandParameterType == nullableType)
+                if (isOperandApplicable)
                     candidates.Add(new(method, operandParameterType, literalParameterType, IsLifted: false));
+
+                continue;
             }
-            else if (nullableType is not null && operandParameterType == type && !literalParameterType.IsByRefLike)
+
+            // An expression tree cannot contain a value of a ref struct type, and C# rejects such expressions as well.
+            if (literalParameterType.IsByRefLike)
+                continue;
+
+            // The null literal converts to a non-nullable value type only through a user-defined implicit conversion.
+            if (isOperandApplicable && TypeUtils.FindNullLiteralConversionOperators(literalParameterType).Count != 0)
+                candidates.Add(new(method, operandParameterType, literalParameterType, IsLifted: false));
+
+            if (nullableType is not null && operandParameterType == type)
             {
                 var returnType = method.ReturnType;
                 var hasLiftedForm = !isComparison
