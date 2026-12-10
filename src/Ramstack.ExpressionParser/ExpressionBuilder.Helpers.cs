@@ -411,11 +411,52 @@ partial class ExpressionBuilder
             return null;
         }
 
-        if (operandType != candidate.OperandType)
-            operand = Expression.Convert(operand, candidate.OperandType);
+        var converted = ConvertOperand(operand, candidate.OperandType);
+        if (converted is null)
+        {
+            // C# also applies a conversion that requires another conversion before the conversion operator,
+            // such as from S to S? for an operator that converts from S?, but it is not supported.
+            var (left, right) = isNullOnRight ? (operandType, typeof(object)) : (typeof(object), operandType);
+            Error.NonApplicableBinaryOperator(op, left, right);
+        }
 
+        operand = converted;
         literal = ConvertNullLiteral(candidate.LiteralType);
         return candidate.Method;
+    }
+
+    /// <summary>
+    /// Converts the operand of a struct type to the parameter type of the user-defined operator
+    /// selected for it and the null literal.
+    /// </summary>
+    /// <param name="operand">The expression of the operand, of a struct type or its nullable form.</param>
+    /// <param name="type">The parameter type, to which the operand converts implicitly.</param>
+    /// <returns>
+    /// The converted operand, or <see langword="null" /> if the conversion is not supported.
+    /// </returns>
+    private static Expression? ConvertOperand(Expression operand, Type type)
+    {
+        if (operand.Type == type)
+            return operand;
+
+        // A value of a struct type converts to its nullable form, and it is boxed for a reference type.
+        if (TypeUtils.HasStandardImplicitConversion(operand.Type, type))
+            return Expression.Convert(operand, type);
+
+        var operators = TypeUtils.FindImplicitConversionOperators(operand.Type, type);
+        if (operators.Count == 0)
+            return null;
+
+        if (operators.Count > 1)
+            Error.AmbiguousMatch(operators);
+
+        // As in C#, an operator that converts S to T is followed by the conversion to T? for a parameter of type T?,
+        // and for an operand of type S?, Expression applies the operator in its lifted form.
+        var method = operators[0];
+        if (method.ReturnType != type && method.GetParameters()[0].ParameterType == operand.Type)
+            return Expression.Convert(Expression.Convert(operand, method.ReturnType, method), type);
+
+        return Expression.Convert(operand, type, method);
     }
 
     /// <summary>
@@ -502,20 +543,18 @@ partial class ExpressionBuilder
         //
 
         // The null literal has no type, so only the struct S provides candidate operators. An operator applies
-        // in its normal form if the struct operand converts to its parameter, S to S or S? and S? only to S?,
-        // and the null literal converts to the other parameter: a reference type, a nullable value type,
-        // or a struct with a user-defined implicit conversion from such a type. It applies in its lifted form
-        // if both parameters are non-nullable value types, and the parameter for the struct operand is S.
+        // in its normal form if the struct operand converts implicitly to its parameter, and the null literal
+        // converts to the other parameter: a reference type, a nullable value type, or a struct with
+        // a user-defined implicit conversion from such a type. It applies in its lifted form if both parameters
+        // are non-nullable value types, and the struct operand converts to the nullable form of its parameter.
+        // A ref struct cannot be the underlying type of a nullable type, so an operator with an operand or result
+        // of such a type has no lifted form.
         var name = GetOperatorMethodName(op.Name);
         if (name is null)
             return null;
 
         var type = operandType.GetNonNullableType();
         var isComparison = op.Name is "<" or ">" or "<=" or ">=" or "==" or "!=";
-
-        // A ref struct cannot be the underlying type of a nullable type, so it has no nullable form,
-        // and an operator with an operand or result of such a type has no lifted form.
-        var nullableType = type.IsByRefLike ? null : type.MakeNullableType();
 
         var candidates = new List<OperatorCandidate>();
 
@@ -532,10 +571,11 @@ partial class ExpressionBuilder
             var literalParameterType = parameters[isNullOnRight ? 1 : 0].ParameterType;
 
             // Parameters passed by reference, as with the 'in' modifier, are not supported.
-            if (literalParameterType.IsByRef || literalParameterType.IsPointer)
+            if (operandParameterType.IsByRef || operandParameterType.IsPointer
+                || literalParameterType.IsByRef || literalParameterType.IsPointer)
                 continue;
 
-            var isOperandApplicable = operandParameterType == operandType || operandParameterType == nullableType;
+            var isOperandApplicable = TypeUtils.HasImplicitConversion(operandType, operandParameterType);
 
             if (!literalParameterType.IsValueType || literalParameterType.IsNullable())
             {
@@ -553,7 +593,7 @@ partial class ExpressionBuilder
             if (isOperandApplicable && TypeUtils.FindNullLiteralConversionOperators(literalParameterType).Count != 0)
                 candidates.Add(new(method, operandParameterType, literalParameterType, IsLifted: false));
 
-            if (nullableType is not null && operandParameterType == type)
+            if (operandParameterType.IsValueType && !operandParameterType.IsByRefLike && !operandParameterType.IsNullable())
             {
                 var returnType = method.ReturnType;
                 var hasLiftedForm = !isComparison
@@ -562,8 +602,13 @@ partial class ExpressionBuilder
 
                 // The C# compiler lifts the equality operators only if both operand types are the same,
                 // so 'x == null' ignores operators such as BigInteger == long.
-                if (hasLiftedForm && (op.Name is not ("==" or "!=") || literalParameterType == type))
-                    candidates.Add(new(method, nullableType, literalParameterType.MakeNullableType(), IsLifted: true));
+                if (hasLiftedForm && (op.Name is not ("==" or "!=") || literalParameterType == operandParameterType))
+                {
+                    var liftedOperandType = operandParameterType.MakeNullableType();
+
+                    if (TypeUtils.HasImplicitConversion(operandType, liftedOperandType))
+                        candidates.Add(new(method, liftedOperandType, literalParameterType.MakeNullableType(), IsLifted: true));
+                }
             }
         }
 

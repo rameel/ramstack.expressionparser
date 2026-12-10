@@ -220,6 +220,20 @@ public class ExpressionParserTest
             // so C# applies the operator with the parameter of type string.
             yield return Case("Pin - null", typeof(Pin), new Pin(2));
 
+            // An operator declared in a struct can take the operand of the struct type as a parameter of another type.
+            // C# boxes the operand, or converts it through a user-defined implicit conversion declared in the struct
+            // or in the parameter type, and for the lifted form, converts the result to its nullable form. Rank
+            // implements IFormattable, which is a better conversion target than object.
+            yield return Case("Box + null", typeof(Box), new Box(1));
+            yield return Case("null + Box", typeof(Box), new Box(-1));
+            yield return Case("NullableBox + null", typeof(Box), new Box(1));
+            yield return Case("Rank + null", typeof(Rank), new Rank(1));
+            yield return Case("NullableRank + null", typeof(Rank), new Rank(1));
+            yield return Case("Route + null", typeof(Route?), null);
+            yield return Case("NullableRoute + null", typeof(Route?), null);
+            yield return Case("Width + null", typeof(Width), new Width(10));
+            yield return Case("Height + null", typeof(Height), new Height(10));
+
             static TestCaseData Case(string expression, Type type, object? expected) =>
                 new(expression, type, expected);
         }
@@ -275,6 +289,17 @@ public class ExpressionParserTest
             yield return Case("NullableTag + null", c => c.NullableTag + null);
             yield return Case("Grade + null", c => c.Grade + null);
             yield return Case("Pin - null", c => c.Pin - null);
+
+            // The operand of a struct type is converted to a parameter of another type.
+            yield return Case("Box + null", c => c.Box + null);
+            yield return Case("null + Box", c => null + c.Box);
+            yield return Case("NullableBox + null", c => c.NullableBox + null);
+            yield return Case("Rank + null", c => c.Rank + null);
+            yield return Case("NullableRank + null", c => c.NullableRank + null);
+            yield return Case("Route + null", c => c.Route + null);
+            yield return Case("NullableRoute + null", c => c.NullableRoute + null);
+            yield return Case("Width + null", c => c.Width + null);
+            yield return Case("Height + null", c => c.Height + null);
             #pragma warning restore CS0458, CS0464, CS0472, CS8073
 
             static TestCaseData Case<T>(string expression, Expression<Func<NullableContext, T>> expected) =>
@@ -973,6 +998,10 @@ public class ExpressionParserTest
     // Token converts to string, which implements IComparable, but a user-defined conversion to an interface type
     // does not exist, so neither conversion of the null literal is better.
     [TestCase("Slot + null", "op_Addition")]
+    [TestCase("Coin + null", "op_Addition")]
+
+    // Both Weight and Pound declare the conversion from Weight to Pound.
+    [TestCase("Weight + null", "op_Implicit")]
     public void Parse_NullLiteralWithSeveralUserDefinedOperators_ReturnsAmbiguityError(string expression, string method)
     {
         var parameter = Expression.Parameter(typeof(NullableContext), "c");
@@ -998,6 +1027,18 @@ public class ExpressionParserTest
         var lines = result.ErrorMessage!.Split("\r\n    ");
         Assert.That(lines[0], Is.EqualTo("Ambiguous match found:"));
         Assert.That(lines[1..], Is.EquivalentTo(expected));
+    }
+
+    // C# converts Depth to Depth? before the conversion operator to Yard, and such conversions of the operand
+    // are not supported.
+    [TestCase("Depth + null", "Operator '+' cannot be applied to operands of type 'Ramstack.Parsing.ExpressionParserTest+Depth' and 'System.Object'.")]
+    public void Parse_NullLiteralOppositeOperandWithUnsupportedConversion_ReturnsError(string expression, string expected)
+    {
+        var parameter = Expression.Parameter(typeof(NullableContext), "c");
+        var result = ExpressionParser.Parse(expression, new ContextAwareBinder(parameter));
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ErrorMessage, Is.EqualTo(expected));
     }
 
     [Test]
@@ -1723,6 +1764,17 @@ public class ExpressionParserTest
         public Tag? NullableTag { get; } = new("a");
         public Grade Grade { get; } = new(1);
         public Pin Pin { get; }
+        public Box Box { get; } = new(1);
+        public Box? NullableBox { get; } = new(1);
+        public Rank Rank { get; }
+        public Rank? NullableRank { get; } = new(1);
+        public Route Route { get; } = new(1);
+        public Route? NullableRoute { get; } = new(1);
+        public Width Width { get; } = new(1);
+        public Height Height { get; } = new(1);
+        public Depth Depth { get; }
+        public Coin Coin { get; }
+        public Weight Weight { get; }
         public static ReadOnlySpan<char> Chars => "abc";
     }
 
@@ -2009,6 +2061,98 @@ public class ExpressionParserTest
             new(1);
 
         public static Pin operator -(Pin x, string? y) =>
+            new(2);
+    }
+
+    public readonly record struct Box(int Value)
+    {
+        public static Box operator +(object? x, Box? y) =>
+            new(x is null ? -1 : 1);
+    }
+
+    public readonly record struct Rank(int Value) : IFormattable
+    {
+        public string ToString(string? format, IFormatProvider? formatProvider) =>
+            Value.ToString(format, formatProvider);
+
+        public static Rank operator +(IFormattable? x, Rank? y) =>
+            new(1);
+
+        public static Rank operator +(object? x, Rank? y) =>
+            new(2);
+    }
+
+    public readonly record struct Route(int Value)
+    {
+        public static implicit operator Meter(Route route) =>
+            new(route.Value);
+
+        public static Route operator +(Meter x, Route y) =>
+            new(x.Value + y.Value);
+    }
+
+    public readonly record struct Meter(int Value);
+
+    public readonly record struct Width(int Value)
+    {
+        public static Width operator +(Inch x, Width? y) =>
+            new(x.Value);
+    }
+
+    public readonly record struct Inch(int Value)
+    {
+        public static implicit operator Inch(Width width) =>
+            new(width.Value * 10);
+    }
+
+    public readonly record struct Height(int Value)
+    {
+        public static implicit operator Foot?(Height height) =>
+            new Foot(height.Value * 10);
+
+        public static Height operator +(Foot? x, Height? y) =>
+            new(x?.Value ?? -1);
+    }
+
+    public readonly record struct Foot(int Value);
+
+    public readonly record struct Depth(int Value)
+    {
+        public static implicit operator Yard(Depth? depth) =>
+            new(depth?.Value ?? -1);
+
+        public static Depth operator +(Yard x, Depth? y) =>
+            new(x.Value);
+    }
+
+    public readonly record struct Yard(int Value);
+
+    // Coin? converts to int?, so it is a better conversion target. The operator with the parameter Coin? for
+    // the operand of type Coin is better for the operand, and the other operator is better for the null literal.
+    public readonly record struct Coin(int Value)
+    {
+        public static implicit operator int(Coin coin) =>
+            coin.Value;
+
+        public static Coin operator +(int? x, Coin? y) =>
+            new(1);
+
+        public static Coin operator +(Coin? x, int? y) =>
+            new(2);
+    }
+
+    public readonly record struct Weight(int Value)
+    {
+        public static implicit operator Pound(Weight weight) =>
+            new(1);
+
+        public static Weight operator +(Pound x, Weight? y) =>
+            new(x.Value);
+    }
+
+    public readonly record struct Pound(int Value)
+    {
+        public static implicit operator Pound(Weight weight) =>
             new(2);
     }
 

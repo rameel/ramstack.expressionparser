@@ -193,7 +193,7 @@ internal static class TypeUtils
     /// <remarks>
     /// The identity, numeric, nullable, reference, and boxing conversions are considered.
     /// </remarks>
-    private static bool HasStandardImplicitConversion(Type source, Type target)
+    public static bool HasStandardImplicitConversion(Type source, Type target)
     {
         if (source == target)
             return true;
@@ -357,6 +357,61 @@ internal static class TypeUtils
 
         static Type GetSourceType(MethodInfo method) =>
             method.GetParameters()[0].ParameterType;
+    }
+
+    /// <summary>
+    /// Finds the user-defined implicit conversion operator that converts a value of the source type to the target type
+    /// with no conversion before it.
+    /// </summary>
+    /// <param name="source">The type to convert from.</param>
+    /// <param name="target">The type to convert to.</param>
+    /// <returns>
+    /// The conversion operator, several operators if the conversion is ambiguous, or none if no operator
+    /// converts the value with no conversion before it.
+    /// </returns>
+    /// <remarks>
+    /// The operator converts from the source type or, in its lifted form, from the nullable form of its parameter type,
+    /// and converts to the target type or to its underlying type, followed by the conversion to the target type.
+    /// The operators that require other conversions are not considered, so the result may differ from C#
+    /// if such operators are applicable as well.
+    /// </remarks>
+    public static List<MethodInfo> FindImplicitConversionOperators(Type source, Type target)
+    {
+        // As in C# (10.5.4 User-defined implicit conversions), the operators declared in the source and target types
+        // are considered, and an operator that converts from the source type to the target type is the most specific.
+        const BindingFlags BindingFlags = BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly;
+
+        var sourceType = source.GetNonNullableType();
+        var targetType = target.GetNonNullableType();
+
+        var exact = new List<MethodInfo>();
+        var others = new List<MethodInfo>();
+
+        Collect(sourceType);
+        if (targetType != sourceType)
+            Collect(targetType);
+
+        return exact.Count != 0 ? exact : others;
+
+        void Collect(Type declaringType)
+        {
+            foreach (var method in declaringType.GetMethods(BindingFlags))
+            {
+                if (method.Name != "op_Implicit" || method.GetParameters() is not [var parameter])
+                    continue;
+
+                var operandType = parameter.ParameterType;
+                var resultType = method.ReturnType;
+
+                // For a target type T?, an operator that converts to T is followed by the conversion to T?, and
+                // for a source type S?, an operator that converts from S to T applies in its lifted form.
+                if (operandType == source && resultType == target)
+                    exact.Add(method);
+                else if (target.IsNullable() && resultType == targetType
+                    && (operandType == source || operandType == sourceType && source.IsNullable()))
+                    others.Add(method);
+            }
+        }
     }
 
     /// <summary>
