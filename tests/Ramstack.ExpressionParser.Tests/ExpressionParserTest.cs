@@ -941,6 +941,12 @@ public class ExpressionParserTest
     public void Evaluate_LiftedUnaryOperator_ReturnsNullableResult(string expression, Type type, object? expected) =>
         AssertNullableResult(expression, type, expected);
 
+    // The comparison operators of Lanes return int and apply to operands of type Lanes.
+    [TestCase("Lanes == Lanes", typeof(int), -1)]
+    [TestCase("Lanes < Lanes", typeof(int), -1)]
+    public void Evaluate_ComparisonWithNonBooleanResult_ReturnsResultOfOperator(string expression, Type type, object? expected) =>
+        AssertNullableResult(expression, type, expected);
+
     [TestCase("Flag ? NullableInt : 1", typeof(int?), 5)]
     [TestCase("Flag ? 1 : NullableInt", typeof(int?), 1)]
     [TestCase("Flag ? NullableInt : NullableLong", typeof(long?), 5L)]
@@ -958,6 +964,11 @@ public class ExpressionParserTest
     [TestCase("NullBool && true", "Cannot implicitly convert type 'System.Nullable`1[System.Boolean]' to 'System.Boolean'.")]
     [TestCase("null && NullBool", "Cannot implicitly convert type 'System.Nullable`1[System.Boolean]' to 'System.Boolean'.")]
     [TestCase("Flag ? NullableInt : 1L", "Operator '?:' cannot be applied to operands of type 'System.Nullable`1[System.Int32]' and 'System.Int64'.")]
+    [TestCase("NullableLanes == NullLanes", "Operator '==' cannot be applied to operands of type 'System.Nullable`1[Ramstack.Parsing.ExpressionParserTest+Lanes]' and 'System.Nullable`1[Ramstack.Parsing.ExpressionParserTest+Lanes]'.")]
+    [TestCase("NullableLanes != Lanes", "Operator '!=' cannot be applied to operands of type 'System.Nullable`1[Ramstack.Parsing.ExpressionParserTest+Lanes]' and 'Ramstack.Parsing.ExpressionParserTest+Lanes'.")]
+    [TestCase("Lanes == NullableLanes", "Operator '==' cannot be applied to operands of type 'Ramstack.Parsing.ExpressionParserTest+Lanes' and 'System.Nullable`1[Ramstack.Parsing.ExpressionParserTest+Lanes]'.")]
+    [TestCase("NullableLanes < NullLanes", "Operator '<' cannot be applied to operands of type 'System.Nullable`1[Ramstack.Parsing.ExpressionParserTest+Lanes]' and 'System.Nullable`1[Ramstack.Parsing.ExpressionParserTest+Lanes]'.")]
+    [TestCase("Lanes >= NullableLanes", "Operator '>=' cannot be applied to operands of type 'Ramstack.Parsing.ExpressionParserTest+Lanes' and 'System.Nullable`1[Ramstack.Parsing.ExpressionParserTest+Lanes]'.")]
     public void Parse_NullableOperandsWithoutOperatorInCSharp_ReturnsError(string expression, string expected)
     {
         var parameter = Expression.Parameter(typeof(NullableContext), "c");
@@ -1741,6 +1752,7 @@ public class ExpressionParserTest
         public BigInteger? NullableBigInteger { get; } = 5;
         public KeyValuePair<int, int>? NullablePair { get; } = new(1, 2);
         public KeyValuePair<int, int>? NullPair { get; }
+        public Lanes Lanes { get; }
         public Lanes? NullableLanes { get; } = new Lanes();
         public Lanes? NullLanes { get; }
         public int Count { get; } = 3;
@@ -1838,7 +1850,8 @@ public class ExpressionParserTest
             0;
     }
 
-    // The equality operators return a mask of the equal lanes rather than bool, so they have no lifted forms.
+    // The comparison operators return a mask of the lanes that satisfy the comparison rather than bool,
+    // so they have no lifted forms.
     public readonly struct Lanes : IEquatable<Lanes>
     {
         public static int operator ==(Lanes x, Lanes y) =>
@@ -1846,6 +1859,18 @@ public class ExpressionParserTest
 
         public static int operator !=(Lanes x, Lanes y) =>
             0;
+
+        public static int operator <(Lanes x, Lanes y) =>
+            -1;
+
+        public static int operator >(Lanes x, Lanes y) =>
+            0;
+
+        public static int operator <=(Lanes x, Lanes y) =>
+            -1;
+
+        public static int operator >=(Lanes x, Lanes y) =>
+            -1;
 
         public bool Equals(Lanes other) =>
             true;

@@ -1024,6 +1024,13 @@ partial class ExpressionBuilder
 
         var result = apply(lhs, rhs);
 
+        // Expression also lifts a user-defined equality or relational operator whose result type is not bool,
+        // while C# lifts such an operator only if its result type is bool.
+        if (op.Name is "==" or "!=" or "<" or ">" or "<=" or ">="
+            && result is BinaryExpression { IsLifted: true, Method: { } method }
+            && method.ReturnType != typeof(bool))
+            Error.NonApplicableBinaryOperator(op, lhsType, rhsType);
+
         return enumResultType is not null
             ? ConvertOperand(result, enumResultType, lifted)
             : result;
