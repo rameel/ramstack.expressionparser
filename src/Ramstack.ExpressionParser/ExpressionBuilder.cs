@@ -196,14 +196,10 @@ public partial class ExpressionBuilder(Binder binder) : ExprVisitor<Expression>
 
         Expression InvokeDelegate(Expression instance)
         {
-            Debug.Assert(typeof(Delegate).IsAssignableFrom(instance.Type));
+            Debug.Assert(IsDelegateType(instance.Type));
 
             const BindingFlags bindingFlags = BindingFlags.Instance | BindingFlags.Public;
-            var method = instance.Type.GetMethod(nameof(Action.Invoke), bindingFlags);
-
-            if (method is null)
-                throw new InvalidOperationException(
-                    $"Unable to resolve a method: {expr}.");
+            var method = instance.Type.GetMethod(nameof(Action.Invoke), bindingFlags)!;
 
             // The binder selects a method among the overloads by the argument types, but a delegate has
             // a single Invoke method, so its arguments are checked and converted here.
@@ -226,7 +222,7 @@ public partial class ExpressionBuilder(Binder binder) : ExprVisitor<Expression>
             var memberInfo = Binder.BindToMember(type, member.Value, isStatic: instance is null);
             if (memberInfo is not null)
             {
-                if (!typeof(Delegate).IsAssignableFrom(memberInfo.GetMemberType()))
+                if (!IsDelegateType(memberInfo.GetMemberType()))
                     Error.NonInvocableMember(member);
 
                 // A member accessed through a type is static, so it is accessed without an instance.
@@ -244,7 +240,7 @@ public partial class ExpressionBuilder(Binder binder) : ExprVisitor<Expression>
         {
             switch (TryResolveSymbol(e))
             {
-                case Expression expression when typeof(Delegate).IsAssignableFrom(expression.Type):
+                case Expression expression when IsDelegateType(expression.Type):
                     return InvokeDelegate(expression);
 
                 case Expression or Type:
@@ -259,6 +255,11 @@ public partial class ExpressionBuilder(Binder binder) : ExprVisitor<Expression>
             var instance = methodInfo.IsStatic ? null : Binder.Context;
             return Invoke(instance, methodInfo);
         }
+
+        // Every delegate type derives from MulticastDelegate, but Delegate and MulticastDelegate themselves
+        // have no Invoke method and cannot be invoked.
+        static bool IsDelegateType(Type type) =>
+            type.IsSubclassOf(typeof(MulticastDelegate));
     }
 
     /// <inheritdoc />

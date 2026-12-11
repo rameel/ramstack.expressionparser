@@ -721,6 +721,20 @@ public class ExpressionParserTest
         Assert.That(result.Exception, Is.Null);
     }
 
+    // Delegate and MulticastDelegate have no Invoke method, so a member of these types cannot be invoked, as in C#.
+    [TestCase("Untyped()", "Non-invocable member 'Untyped' cannot be used like a method.")]
+    [TestCase("Multicast()", "Non-invocable member 'Multicast' cannot be used like a method.")]
+    [TestCase("Self.Untyped()", "Non-invocable member 'Untyped' cannot be used like a method.")]
+    public void Parse_DelegateWithoutInvokeMethod_ReturnsError(string expression, string expected)
+    {
+        var parameter = Expression.Parameter(typeof(DelegateContext), "c");
+        var result = ExpressionParser.Parse(expression, new ContextAwareBinder(parameter));
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ErrorMessage, Is.EqualTo(expected));
+        Assert.That(result.Exception, Is.Null);
+    }
+
     [TestCase("StaticDelegates.Tripler(2)")]
     [TestCase("StaticDelegates.Tripler.Invoke(2)")]
     public void Evaluate_StaticDelegateMemberOfType_CallsDelegate(string expression)
@@ -1745,6 +1759,9 @@ public class ExpressionParserTest
         public Joiner Join { get; } = values => values is null ? "<null array>" : string.Join(",", values.Select(v => v ?? "<null>"));
         public Scaler Scale { get; } = (x, factor) => x * factor;
         public string?[] Words { get; } = ["x", "y"];
+        public Delegate Untyped { get; } = () => 1;
+        public MulticastDelegate Multicast { get; } = () => 1;
+        public DelegateContext Self => this;
     }
 
     public delegate string Joiner(params string?[]? values);
