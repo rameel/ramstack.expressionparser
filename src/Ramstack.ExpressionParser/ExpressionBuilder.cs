@@ -188,29 +188,30 @@ public partial class ExpressionBuilder(Binder binder) : ExprVisitor<Expression>
                 return null;
         }
 
-        Expression Invoke(Expression? instance, MethodInfo? method)
+        Expression Invoke(Expression? instance, MethodInfo method)
         {
-            Debug.Assert(instance is not null || method is not null);
+            var injectingArguments = CreateInjectingArguments(method, arguments);
+            return Expression.Call(instance, method, injectingArguments);
+        }
 
-            if (instance is not null)
-            {
-                // Without a method, the instance is a delegate to invoke. A method can also be called
-                // on a delegate, as in 'func.Invoke(1)' or 'func.ToString()'.
-                Debug.Assert(method is not null || typeof(Delegate).IsAssignableFrom(instance.Type));
+        Expression InvokeDelegate(Expression instance)
+        {
+            Debug.Assert(typeof(Delegate).IsAssignableFrom(instance.Type));
 
-                if (method is null)
-                {
-                    const BindingFlags bindingFlags = BindingFlags.Instance | BindingFlags.Public;
-                    method = instance.Type.GetMethod(nameof(Action.Invoke), bindingFlags);
-                }
-            }
+            const BindingFlags bindingFlags = BindingFlags.Instance | BindingFlags.Public;
+            var method = instance.Type.GetMethod(nameof(Action.Invoke), bindingFlags);
 
             if (method is null)
                 throw new InvalidOperationException(
                     $"Unable to resolve a method: {expr}.");
 
-            var injectingArguments = CreateInjectingArguments(method, arguments);
-            return Expression.Call(instance, method, injectingArguments);
+            // The binder selects a method among the overloads by the argument types, but a delegate has
+            // a single Invoke method, so its arguments are checked and converted here.
+            var delegateArguments = CreateDelegateArguments(method, expr.Parameters, arguments);
+            if (delegateArguments is null)
+                Error.InvalidDelegateArguments(instance.Type);
+
+            return Expression.Call(instance, method, delegateArguments);
         }
 
         Expression ProcessMemberAccess(Expr.MemberAccess e)
@@ -229,7 +230,7 @@ public partial class ExpressionBuilder(Binder binder) : ExprVisitor<Expression>
                     Error.NonInvocableMember(member);
 
                 // A member accessed through a type is static, so it is accessed without an instance.
-                return Invoke(CreateMemberAccess(instance, memberInfo), null);
+                return InvokeDelegate(CreateMemberAccess(instance, memberInfo));
             }
 
             var methodInfo = Binder.BindToMethod(type, member.Value, argumentTypes, isStatic: instance is null);
@@ -244,7 +245,7 @@ public partial class ExpressionBuilder(Binder binder) : ExprVisitor<Expression>
             switch (TryResolveSymbol(e))
             {
                 case Expression expression when typeof(Delegate).IsAssignableFrom(expression.Type):
-                    return Invoke(expression, null);
+                    return InvokeDelegate(expression);
 
                 case Expression or Type:
                     Error.NonInvocableMember(e);

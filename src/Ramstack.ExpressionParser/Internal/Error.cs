@@ -40,6 +40,14 @@ internal static class Error
         throw new ParseErrorException($"Non-invocable member '{expr}' cannot be used like a method.");
 
     /// <summary>
+    /// Throws a <see cref="ParseErrorException" /> indicating a delegate cannot be invoked with the specified arguments.
+    /// </summary>
+    /// <param name="type">The <see cref="Type" /> of the delegate.</param>
+    [DoesNotReturn]
+    public static void InvalidDelegateArguments(Type type) =>
+        throw new ParseErrorException($"Delegate '{type}' has some invalid arguments.");
+
+    /// <summary>
     /// Throws a <see cref="ParseErrorException" /> indicating a unary operator cannot be applied to an operand.
     /// </summary>
     /// <param name="expr">The <see cref="Expr.Unary" /> containing the operator.</param>
