@@ -256,6 +256,8 @@ public class ExpressionParserTest
             yield return Case("null - Date", c => null - c.Date);
             yield return Case("NullableDate + null", c => c.NullableDate + null);
             yield return Case("Ratio == null", c => c.Ratio == null);
+            yield return Case("NullablePair == null", c => c.NullablePair == null);
+            yield return Case("null != NullPair", c => null != c.NullPair);
             yield return Case("NullableByte + null", c => c.NullableByte + null);
             yield return Case("Span * null", c => c.Span * null);
             yield return Case("NullableComplex + null", c => c.NullableComplex + null);
@@ -902,6 +904,10 @@ public class ExpressionParserTest
     [TestCase("Ratio == null", false)]
     [TestCase("NullPair == null", true)]
     [TestCase("NullablePair != null", true)]
+    [TestCase("NullableLanes == null", false)]
+    [TestCase("null != NullableLanes", true)]
+    [TestCase("NullLanes == null", true)]
+    [TestCase("NullLanes != null", false)]
     public void Evaluate_LiftedComparison_ReturnsBoolean(string expression, bool expected) =>
         AssertNullableResult(expression, typeof(bool), expected);
 
@@ -935,6 +941,12 @@ public class ExpressionParserTest
     public void Evaluate_LiftedUnaryOperator_ReturnsNullableResult(string expression, Type type, object? expected) =>
         AssertNullableResult(expression, type, expected);
 
+    // The comparison operators of Lanes return int and apply to operands of type Lanes.
+    [TestCase("Lanes == Lanes", typeof(int), -1)]
+    [TestCase("Lanes < Lanes", typeof(int), -1)]
+    public void Evaluate_ComparisonWithNonBooleanResult_ReturnsResultOfOperator(string expression, Type type, object? expected) =>
+        AssertNullableResult(expression, type, expected);
+
     [TestCase("Flag ? NullableInt : 1", typeof(int?), 5)]
     [TestCase("Flag ? 1 : NullableInt", typeof(int?), 1)]
     [TestCase("Flag ? NullableInt : NullableLong", typeof(long?), 5L)]
@@ -952,6 +964,11 @@ public class ExpressionParserTest
     [TestCase("NullBool && true", "Cannot implicitly convert type 'System.Nullable`1[System.Boolean]' to 'System.Boolean'.")]
     [TestCase("null && NullBool", "Cannot implicitly convert type 'System.Nullable`1[System.Boolean]' to 'System.Boolean'.")]
     [TestCase("Flag ? NullableInt : 1L", "Operator '?:' cannot be applied to operands of type 'System.Nullable`1[System.Int32]' and 'System.Int64'.")]
+    [TestCase("NullableLanes == NullLanes", "Operator '==' cannot be applied to operands of type 'System.Nullable`1[Ramstack.Parsing.ExpressionParserTest+Lanes]' and 'System.Nullable`1[Ramstack.Parsing.ExpressionParserTest+Lanes]'.")]
+    [TestCase("NullableLanes != Lanes", "Operator '!=' cannot be applied to operands of type 'System.Nullable`1[Ramstack.Parsing.ExpressionParserTest+Lanes]' and 'Ramstack.Parsing.ExpressionParserTest+Lanes'.")]
+    [TestCase("Lanes == NullableLanes", "Operator '==' cannot be applied to operands of type 'Ramstack.Parsing.ExpressionParserTest+Lanes' and 'System.Nullable`1[Ramstack.Parsing.ExpressionParserTest+Lanes]'.")]
+    [TestCase("NullableLanes < NullLanes", "Operator '<' cannot be applied to operands of type 'System.Nullable`1[Ramstack.Parsing.ExpressionParserTest+Lanes]' and 'System.Nullable`1[Ramstack.Parsing.ExpressionParserTest+Lanes]'.")]
+    [TestCase("Lanes >= NullableLanes", "Operator '>=' cannot be applied to operands of type 'Ramstack.Parsing.ExpressionParserTest+Lanes' and 'System.Nullable`1[Ramstack.Parsing.ExpressionParserTest+Lanes]'.")]
     public void Parse_NullableOperandsWithoutOperatorInCSharp_ReturnsError(string expression, string expected)
     {
         var parameter = Expression.Parameter(typeof(NullableContext), "c");
@@ -1735,6 +1752,9 @@ public class ExpressionParserTest
         public BigInteger? NullableBigInteger { get; } = 5;
         public KeyValuePair<int, int>? NullablePair { get; } = new(1, 2);
         public KeyValuePair<int, int>? NullPair { get; }
+        public Lanes Lanes { get; }
+        public Lanes? NullableLanes { get; } = new Lanes();
+        public Lanes? NullLanes { get; }
         public int Count { get; } = 3;
         public long Big { get; } = 10;
         public bool Flag { get; } = true;
@@ -1825,6 +1845,38 @@ public class ExpressionParserTest
 
         public override bool Equals(object? obj) =>
             obj is Marker;
+
+        public override int GetHashCode() =>
+            0;
+    }
+
+    // The comparison operators return a mask of the lanes that satisfy the comparison rather than bool,
+    // so they have no lifted forms.
+    public readonly struct Lanes : IEquatable<Lanes>
+    {
+        public static int operator ==(Lanes x, Lanes y) =>
+            -1;
+
+        public static int operator !=(Lanes x, Lanes y) =>
+            0;
+
+        public static int operator <(Lanes x, Lanes y) =>
+            -1;
+
+        public static int operator >(Lanes x, Lanes y) =>
+            0;
+
+        public static int operator <=(Lanes x, Lanes y) =>
+            -1;
+
+        public static int operator >=(Lanes x, Lanes y) =>
+            -1;
+
+        public bool Equals(Lanes other) =>
+            true;
+
+        public override bool Equals(object? obj) =>
+            obj is Lanes;
 
         public override int GetHashCode() =>
             0;
