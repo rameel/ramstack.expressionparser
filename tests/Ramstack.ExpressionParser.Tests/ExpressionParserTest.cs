@@ -256,6 +256,8 @@ public class ExpressionParserTest
             yield return Case("null - Date", c => null - c.Date);
             yield return Case("NullableDate + null", c => c.NullableDate + null);
             yield return Case("Ratio == null", c => c.Ratio == null);
+            yield return Case("NullablePair == null", c => c.NullablePair == null);
+            yield return Case("null != NullPair", c => null != c.NullPair);
             yield return Case("NullableByte + null", c => c.NullableByte + null);
             yield return Case("Span * null", c => c.Span * null);
             yield return Case("NullableComplex + null", c => c.NullableComplex + null);
@@ -902,6 +904,10 @@ public class ExpressionParserTest
     [TestCase("Ratio == null", false)]
     [TestCase("NullPair == null", true)]
     [TestCase("NullablePair != null", true)]
+    [TestCase("NullableLanes == null", false)]
+    [TestCase("null != NullableLanes", true)]
+    [TestCase("NullLanes == null", true)]
+    [TestCase("NullLanes != null", false)]
     public void Evaluate_LiftedComparison_ReturnsBoolean(string expression, bool expected) =>
         AssertNullableResult(expression, typeof(bool), expected);
 
@@ -1735,6 +1741,8 @@ public class ExpressionParserTest
         public BigInteger? NullableBigInteger { get; } = 5;
         public KeyValuePair<int, int>? NullablePair { get; } = new(1, 2);
         public KeyValuePair<int, int>? NullPair { get; }
+        public Lanes? NullableLanes { get; } = new Lanes();
+        public Lanes? NullLanes { get; }
         public int Count { get; } = 3;
         public long Big { get; } = 10;
         public bool Flag { get; } = true;
@@ -1825,6 +1833,25 @@ public class ExpressionParserTest
 
         public override bool Equals(object? obj) =>
             obj is Marker;
+
+        public override int GetHashCode() =>
+            0;
+    }
+
+    // The equality operators return a mask of the equal lanes rather than bool, so they have no lifted forms.
+    public readonly struct Lanes : IEquatable<Lanes>
+    {
+        public static int operator ==(Lanes x, Lanes y) =>
+            -1;
+
+        public static int operator !=(Lanes x, Lanes y) =>
+            0;
+
+        public bool Equals(Lanes other) =>
+            true;
+
+        public override bool Equals(object? obj) =>
+            obj is Lanes;
 
         public override int GetHashCode() =>
             0;

@@ -403,10 +403,20 @@ partial class ExpressionBuilder
         if (SelectUserDefinedOperator(op, operandType, isNullOnRight) is not { } candidate)
         {
             // If no operator applies, C# accepts 'x == null' and 'x != null' for x of a nullable value type and checks
-            // whether x has a value. The literal takes the type of x, and Expression.Equal builds that check,
-            // except that it applies an equality operator of the struct whose result is not bool, which C# does not lift.
+            // whether x has a value. The literal takes the type of x, and Expression builds that check.
             if (op.Name is "==" or "!=" && operandType.IsNullable())
+            {
                 literal = Expression.Constant(null, operandType);
+
+                // Expression lifts an equality operator of the struct whose result is not bool, which C# does not
+                // consider, so the operands are replaced with x.HasValue and false.
+                var nodeType = op.Name == "==" ? ExpressionType.Equal : ExpressionType.NotEqual;
+                if (Expression.MakeBinary(nodeType, operand, literal).Method is not null)
+                {
+                    operand = Expression.Property(operand, nameof(Nullable<int>.HasValue));
+                    literal = Expression.Constant(false);
+                }
+            }
 
             return null;
         }
