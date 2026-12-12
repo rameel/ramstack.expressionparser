@@ -1152,6 +1152,29 @@ public class ExpressionParserTest
         Assert.That(result.ErrorMessage, Is.EqualTo(expected));
     }
 
+    // As in C#, the null literal has no type, so it has no members and cannot be indexed.
+    [TestCase("null.ToString()", "Operator '.' cannot be applied to operand of type '<null>'.")]
+    [TestCase("(null).ToString()", "Operator '.' cannot be applied to operand of type '<null>'.")]
+    [TestCase("((null)).GetHashCode()", "Operator '.' cannot be applied to operand of type '<null>'.")]
+    [TestCase("null.Equals(null)", "Operator '.' cannot be applied to operand of type '<null>'.")]
+    [TestCase("null.GetType()", "Operator '.' cannot be applied to operand of type '<null>'.")]
+    [TestCase("null.Length", "Operator '.' cannot be applied to operand of type '<null>'.")]
+    [TestCase("null.ToString().Length", "Operator '.' cannot be applied to operand of type '<null>'.")]
+    [TestCase("null[0]", "Cannot apply indexing with [] to an expression of type '<null>'.")]
+    [TestCase("(null)[0]", "Cannot apply indexing with [] to an expression of type '<null>'.")]
+    public void Parse_MemberOfNullLiteral_ReturnsError(string expression, string expected)
+    {
+        var result = ExpressionParser.Parse(expression);
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ErrorMessage, Is.EqualTo(expected));
+    }
+
+    // A cast gives the null literal a type, so as in C#, its member is accessed and fails at run time.
+    [Test]
+    public void Evaluate_MemberOfCastNullLiteral_ThrowsNullReferenceException() =>
+        Assert.That(() => ExpressionParser.Evaluate("(null :> string).Length"), Throws.TypeOf<NullReferenceException>());
+
     // Expression trees cannot contain values of ref struct types, and C# rejects such expressions as well.
     [TestCase("Chars == null", "Operator '==' cannot be applied to operands of type 'System.ReadOnlySpan`1[System.Char]' and 'System.Object'.")]
     [TestCase("Fragment + null", "Operator '+' cannot be applied to operands of type 'Ramstack.Parsing.ExpressionParserTest+Fragment' and 'System.Object'.")]
