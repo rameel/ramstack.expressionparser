@@ -98,13 +98,22 @@ internal static class Error
     }
 
     /// <summary>
+    /// Throws a <see cref="ParseErrorException" /> indicating the member access operator cannot be applied
+    /// to the null literal.
+    /// </summary>
+    [DoesNotReturn]
+    public static void NullLiteralMemberAccess() =>
+        throw new ParseErrorException("Operator '.' cannot be applied to operand of type '<null>'.");
+
+    /// <summary>
     /// Throws a <see cref="ParseErrorException" /> indicating indexing cannot be applied to a type.
     /// </summary>
-    /// <param name="type">The <see cref="Type" /> that does not support indexing.</param>
+    /// <param name="type">The <see cref="Type" /> that does not support indexing,
+    /// or <see langword="null" /> for the null literal.</param>
     [DoesNotReturn]
-    public static void NonIndexingType(Type type)
+    public static void NonIndexingType(Type? type)
     {
-        var message = $"Cannot apply indexing with [] to an expression of type '{type}'.";
+        var message = $"Cannot apply indexing with [] to an expression of type '{type?.ToString() ?? "<null>"}'.";
         throw new ParseErrorException(message);
     }
 

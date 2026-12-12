@@ -44,6 +44,10 @@ partial class ExpressionBuilder
     /// </returns>
     private (Type Type, Expression? Instance) ResolveMemberOwner(Expr expr)
     {
+        // As in C#, the null literal has no type, so it has no members.
+        if (IsNullLiteral(expr))
+            Error.NullLiteralMemberAccess();
+
         var symbol = expr is Expr.Reference reference
             ? ResolveSymbol(reference)
             : Visit(expr);

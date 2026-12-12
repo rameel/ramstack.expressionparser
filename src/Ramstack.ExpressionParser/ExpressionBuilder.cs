@@ -105,6 +105,10 @@ public partial class ExpressionBuilder(Binder binder) : ExprVisitor<Expression>
     /// <inheritdoc />
     protected internal override Expression VisitIndex(Expr.Indexer expr)
     {
+        // As in C#, the null literal has no type, so it cannot be indexed.
+        if (IsNullLiteral(expr.Expression))
+            Error.NonIndexingType(null);
+
         var self = Visit(expr.Expression);
         var arguments = Visit(expr.Parameters).ToArray();
         var argumentTypes = GetArgumentTypes(arguments);
