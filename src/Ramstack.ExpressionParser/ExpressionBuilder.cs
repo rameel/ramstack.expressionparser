@@ -184,8 +184,13 @@ public partial class ExpressionBuilder(Binder binder) : ExprVisitor<Expression>
                 return ProcessReference(reference);
 
             default:
-                Error.MethodNameExpected(expr.Expression);
-                return null;
+                // As in C#, any expression of a delegate type can be invoked, such as the result of a method
+                // or an array element.
+                var target = Visit(expr.Expression);
+                if (!IsDelegateType(target.Type))
+                    Error.MethodNameExpected(expr.Expression);
+
+                return InvokeDelegate(target);
         }
 
         Expression Invoke(Expression? instance, MethodInfo method)

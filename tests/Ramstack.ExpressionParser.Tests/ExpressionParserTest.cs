@@ -711,6 +711,7 @@ public class ExpressionParserTest
     [TestCase("Small(300)", "Delegate 'System.Func`2[System.Byte,System.Int32]' has some invalid arguments.")]
     [TestCase("Small(-1)", "Delegate 'System.Func`2[System.Byte,System.Int32]' has some invalid arguments.")]
     [TestCase("Day(1)", "Delegate 'System.Func`2[System.DayOfWeek,System.String]' has some invalid arguments.")]
+    [TestCase("GetFunc()(1.9)", "Delegate 'System.Func`2[System.Int32,System.Int32]' has some invalid arguments.")]
     public void Parse_DelegateWithInvalidArguments_ReturnsError(string expression, string expected)
     {
         var parameter = Expression.Parameter(typeof(DelegateContext), "c");
@@ -735,8 +736,39 @@ public class ExpressionParserTest
         Assert.That(result.Exception, Is.Null);
     }
 
+    // As in C#, any expression of a delegate type can be invoked. Unlike C#, where '(F)(1)' is parsed as a cast,
+    // a delegate in parentheses is invoked too, because a cast is written with ':>'.
+    [TestCase("GetFunc()(1)", 3)]
+    [TestCase("Self.GetFunc()(1)", 3)]
+    [TestCase("GetStaticFunc()(1)", 4)]
+    [TestCase("Factory()(1)", 5)]
+    [TestCase("Funcs[0](1)", 101)]
+    [TestCase("FuncList[0](1)", 201)]
+    [TestCase("(Flag ? Doubler : GetFunc())(1)", 2)]
+    [TestCase("(Missing ?? Doubler)(1)", 2)]
+    [TestCase("(Doubler)(1)", 2)]
+    [TestCase("((Doubler))(1)", 2)]
+    [TestCase("(Self.Doubler)(1)", 2)]
+    [TestCase("GetFunc()('a')", 99)]
+    public void Evaluate_DelegateExpression_CallsDelegate(string expression, int expected) =>
+        Assert.That(ExpressionParser.Evaluate(expression, new DelegateContext()), Is.EqualTo(expected));
+
+    [TestCase("Doubler(1)(2)", "Method name expected (expression: Doubler(1)).")]
+    [TestCase("GetUntyped()()", "Method name expected (expression: GetUntyped()).")]
+    [TestCase("(GetFunc)(1)", "Cannot resolve symbol 'GetFunc'.")]
+    public void Parse_CallOfNonDelegateExpression_ReturnsError(string expression, string expected)
+    {
+        var parameter = Expression.Parameter(typeof(DelegateContext), "c");
+        var result = ExpressionParser.Parse(expression, new ContextAwareBinder(parameter));
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ErrorMessage, Is.EqualTo(expected));
+        Assert.That(result.Exception, Is.Null);
+    }
+
     [TestCase("StaticDelegates.Tripler(2)")]
     [TestCase("StaticDelegates.Tripler.Invoke(2)")]
+    [TestCase("StaticDelegates.GetTripler()(2)")]
     public void Evaluate_StaticDelegateMemberOfType_CallsDelegate(string expression)
     {
         var binder = new DefaultBinder();
@@ -1746,6 +1778,8 @@ public class ExpressionParserTest
 
     public class DelegateContext
     {
+        private readonly Func<int, int> _adder = x => x + 2;
+
         public Func<int, int> Doubler { get; } = x => x * 2;
         public Func<decimal, string> Halver { get; } = x => (x / 2).ToString(CultureInfo.InvariantCulture);
         public Func<long?, long?> Negator { get; } = x => -x;
@@ -1762,6 +1796,15 @@ public class ExpressionParserTest
         public Delegate Untyped { get; } = () => 1;
         public MulticastDelegate Multicast { get; } = () => 1;
         public DelegateContext Self => this;
+        public bool Flag { get; } = true;
+        public Func<int, int>? Missing { get; }
+        public Func<int, int>[] Funcs { get; } = [x => x + 100];
+        public List<Func<int, int>> FuncList { get; } = [x => x + 200];
+        public Func<Func<int, int>> Factory { get; } = () => x => x + 4;
+
+        public Func<int, int> GetFunc() => _adder;
+        public static Func<int, int> GetStaticFunc() => x => x + 3;
+        public Delegate GetUntyped() => Untyped;
     }
 
     public delegate string Joiner(params string?[]? values);
@@ -1771,6 +1814,8 @@ public class ExpressionParserTest
     public static class StaticDelegates
     {
         public static Func<int, int> Tripler { get; } = x => x * 3;
+
+        public static Func<int, int> GetTripler() => Tripler;
     }
 
     public class ConversionContext
