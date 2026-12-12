@@ -820,6 +820,42 @@ public class ExpressionParserTest
     public void Evaluate_ArrayLength_ReturnsNumberOfElements(string expression, int expected) =>
         Assert.That(ExpressionParser.Evaluate(expression, new ArrayContext()), Is.TypeOf<int>().And.EqualTo(expected));
 
+    // As in C#, an index converts to the first of int, uint, long, and ulong to which it converts implicitly.
+    [TestCase("Numbers[1]", 2)]
+    [TestCase("Numbers[ByteIndex]", 2)]
+    [TestCase("Numbers[1u]", 2)]
+    [TestCase("Numbers[1L]", 2)]
+    [TestCase("Numbers[1UL]", 2)]
+    [TestCase("Numbers[LongIndex]", 2)]
+    [TestCase("Numbers[ToLongIndex]", 2)]
+    [TestCase("Numbers[ToUIntIndex]", 2)]
+    [TestCase("Numbers[ToIntAndLongIndex]", 2)]
+    [TestCase("Numbers[ToUIntAndLongIndex]", 2)]
+    [TestCase("Matrix[1L, 2u]", 6)]
+    [TestCase("Jagged[1L][2UL]", 3)]
+    public void Evaluate_ArrayIndexOfIntegerType_ReturnsElement(string expression, int expected) =>
+        Assert.That(ExpressionParser.Evaluate(expression, new ArrayContext()), Is.TypeOf<int>().And.EqualTo(expected));
+
+    // As in C#, an index of type uint, long, or ulong is converted to int with an overflow check.
+    [TestCase("Numbers[4294967295u]")]
+    [TestCase("Numbers[4294967296L]")]
+    [TestCase("Numbers[18446744073709551615UL]")]
+    public void Evaluate_ArrayIndexOutOfInt32Range_ThrowsOverflowException(string expression) =>
+        Assert.That(() => ExpressionParser.Evaluate(expression, new ArrayContext()), Throws.TypeOf<OverflowException>());
+
+    [TestCase("Numbers[1.0]", "Cannot implicitly convert type 'System.Double' to 'System.Int32'.")]
+    [TestCase("Numbers[1m]", "Cannot implicitly convert type 'System.Decimal' to 'System.Int32'.")]
+    [TestCase("Numbers[NullableIndex]", "Cannot implicitly convert type 'System.Nullable`1[System.Int32]' to 'System.Int32'.")]
+    public void Parse_ArrayIndexOfNonIntegerType_ReturnsError(string expression, string expected)
+    {
+        var parameter = Expression.Parameter(typeof(ArrayContext), "c");
+        var result = ExpressionParser.Parse(expression, new ContextAwareBinder(parameter));
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ErrorMessage, Is.EqualTo(expected));
+        Assert.That(result.Exception, Is.Null);
+    }
+
     [TestCase("!Flag", false)]
     [TestCase("!NullableFlag", true)]
     [TestCase("!WithLogicalNot", true)]
@@ -2355,10 +2391,39 @@ public class ExpressionParserTest
     public class ArrayContext
     {
         public int[] Numbers { get; } = [1, 2, 3];
-        public int[,] Matrix { get; } = new int[2, 3];
+        public int[,] Matrix { get; } = new int[,] { { 1, 2, 3 }, { 4, 5, 6 } };
         public int[,,] Cube { get; } = new int[2, 2, 2];
         public int[][] Jagged { get; } = [[1], [1, 2, 3]];
         public Array Untyped { get; } = new[] { "a", "b" };
+        public byte ByteIndex { get; } = 1;
+        public long LongIndex { get; } = 1;
+        public int? NullableIndex { get; } = 1;
+        public ConvertibleToLong ToLongIndex { get; } = new();
+        public ConvertibleToUInt ToUIntIndex { get; } = new();
+        public ConvertibleToIntAndLong ToIntAndLongIndex { get; } = new();
+        public ConvertibleToUIntAndLong ToUIntAndLongIndex { get; } = new();
+    }
+
+    public class ConvertibleToLong
+    {
+        public static implicit operator long(ConvertibleToLong _) => 1;
+    }
+
+    public class ConvertibleToUInt
+    {
+        public static implicit operator uint(ConvertibleToUInt _) => 1;
+    }
+
+    public class ConvertibleToIntAndLong
+    {
+        public static implicit operator int(ConvertibleToIntAndLong _) => 1;
+        public static implicit operator long(ConvertibleToIntAndLong _) => 2;
+    }
+
+    public class ConvertibleToUIntAndLong
+    {
+        public static implicit operator uint(ConvertibleToUIntAndLong _) => 1;
+        public static implicit operator long(ConvertibleToUIntAndLong _) => 2;
     }
 
     public class KeywordContext
