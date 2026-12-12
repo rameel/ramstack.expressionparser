@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Linq.Expressions;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 
@@ -938,6 +939,34 @@ public class ExpressionParserTest
             $"Cannot apply indexing with [] to an expression of type '{typeof(WriteOnlyIndexer)}'."));
     }
 
+    // As in C#, an indexer is accessed only with [], not by its name in metadata.
+    [TestCase("Str.Chars", "Chars")]
+    [TestCase("List.Item", "Item")]
+    [TestCase("Map.Item", "Item")]
+    [TestCase("Renamed.At", "At")]
+    [TestCase("Mixed.Item", "Item")]
+    [TestCase("WriteOnly.Item", "Item")]
+    [TestCase("Self.Item", "Item")]
+    [TestCase("Item", "Item")]
+    [TestCase("Str.Chars(0)", "Chars")]
+    [TestCase("List.Item(0)", "Item")]
+    [TestCase("Item(0)", "Item")]
+    public void Parse_IndexerAccessedByName_ReturnsError(string expression, string name)
+    {
+        var parameter = Expression.Parameter(typeof(IndexerContext), "c");
+        var result = ExpressionParser.Parse(expression, new ContextAwareBinder(parameter));
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ErrorMessage, Is.EqualTo($"Cannot resolve symbol '{name}'."));
+        Assert.That(result.Exception, Is.Null);
+    }
+
+    // As in C#, an indexer has no name in an expression, so it does not hide a property named like it.
+    [TestCase("Derived.Item", "base item")]
+    [TestCase("Renamed.Item", "renamed item")]
+    public void Evaluate_PropertyNamedAsIndexer_ReturnsProperty(string expression, string expected) =>
+        Assert.That(ExpressionParser.Evaluate(expression, new IndexerContext()), Is.EqualTo(expected));
+
     [TestCase("PrivateGetter", "AccessorContext.PrivateGetter")]
     [TestCase("ProtectedGetter", "AccessorContext.ProtectedGetter")]
     [TestCase("InternalGetter", "AccessorContext.InternalGetter")]
@@ -1758,6 +1787,31 @@ public class ExpressionParserTest
     {
         public MixedAccessors Mixed { get; } = new();
         public WriteOnlyIndexer WriteOnly { get; } = new();
+        public RenamedIndexer Renamed { get; } = new();
+        public DerivedIndexer Derived { get; } = new();
+        public string Str { get; } = "abc";
+        public List<int> List { get; } = [1, 2];
+        public Dictionary<string, int> Map { get; } = new() { ["a"] = 1 };
+        public IndexerContext Self => this;
+
+        public string this[int index] => $"context {index}";
+    }
+
+    public class RenamedIndexer
+    {
+        [IndexerName("At")]
+        public string this[int index] => $"at {index}";
+        public string Item { get; } = "renamed item";
+    }
+
+    public class ItemPropertyBase
+    {
+        public string Item { get; } = "base item";
+    }
+
+    public class DerivedIndexer : ItemPropertyBase
+    {
+        public string this[int index] => $"derived {index}";
     }
 
     public class MixedAccessors
