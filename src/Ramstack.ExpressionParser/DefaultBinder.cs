@@ -155,10 +155,12 @@ public class DefaultBinder : Binder
                 .Where(t => t.Value.isStatic)
                 .SelectMany(t => t.Value.type.GetMembers(bindingFlags));
 
+        // As in C#, an indexer is accessed only with [], so it is not found by its name in metadata,
+        // such as Item, and does not hide a property of a base type.
         var candidates = q
             .Where(m =>
                 m.Name.Equals(memberName.Name, StringComparison.OrdinalIgnoreCase)
-                && m.MemberType is MemberTypes.Field or MemberTypes.Property)
+                && (m is FieldInfo || m is PropertyInfo property && property.GetIndexParameters().Length == 0))
             .ToArray();
 
         // As in C#, a field or property of a derived type hides matching members of its
