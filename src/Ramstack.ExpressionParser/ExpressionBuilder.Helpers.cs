@@ -849,7 +849,7 @@ partial class ExpressionBuilder
                     var paramArrayType = parameter.ParameterType.GetElementType()!;
 
                     for (; i < args.Count; i++)
-                        paramArray.Add(Convert(args[i], paramArrayType));
+                        paramArray.Add(ConvertArgument(args[i], paramArrayType));
 
                     list.Add(
                         Expression.NewArrayInit(
@@ -860,7 +860,7 @@ partial class ExpressionBuilder
                 }
             }
 
-            list.Add(Convert(arg, parameter.ParameterType));
+            list.Add(ConvertArgument(arg, parameter.ParameterType));
         }
 
         // As in C#, a parameter array without arguments gets an empty array,
@@ -886,44 +886,224 @@ partial class ExpressionBuilder
         }
 
         return list;
+    }
 
-        static Expression CreateDefaultArgument(ParameterInfo parameter)
+    /// <summary>
+    /// Converts the arguments of a delegate invocation to the parameter types of the Invoke method of the delegate.
+    /// </summary>
+    /// <param name="method">The Invoke method of the delegate.</param>
+    /// <param name="nodes">The nodes of the arguments.</param>
+    /// <param name="args">The expressions of the arguments.</param>
+    /// <returns>
+    /// The arguments for the parameters of the method, or <see langword="null" /> if the method is not applicable
+    /// to the arguments.
+    /// </returns>
+    private static List<Expression>? CreateDelegateArguments(MethodInfo method, IReadOnlyList<Expr> nodes, IReadOnlyList<Expression> args)
+    {
+        //
+        // 12.6.4.2 Applicable function member
+        // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/expressions#12642-applicable-function-member
+        //
+        // A function member is applicable in its normal form if each argument is implicitly convertible
+        // to the type of its parameter, and each parameter without an argument is optional. If a function member
+        // with a parameter array is not applicable in its normal form, it can be applicable in its expanded form,
+        // where the parameter array is replaced with zero or more parameters of its element type.
+        //
+
+        // A delegate has a single Invoke method, so only its applicability is checked.
+        var parameters = method.GetParameters();
+        var hasParamArray = parameters is [.., var last] && last.IsDefined(typeof(ParamArrayAttribute));
+
+        return ConvertArguments(parameters.Length)
+            ?? (hasParamArray ? ConvertArguments(parameters.Length - 1) : null);
+
+        // Converts the arguments for the specified number of leading parameters and, if the parameter array
+        // is not among them, the remaining arguments for its elements.
+        List<Expression>? ConvertArguments(int count)
         {
-            var type = parameter.ParameterType;
-            var value = parameter.DefaultValue;
+            if (count == parameters.Length && args.Count > count)
+                return null;
 
-            // A parameter declared with [Optional] and without a default value gets Type.Missing
-            // if its type is object, and the default value of its type otherwise, as in C#.
-            if (value is Missing)
-                return type == typeof(object)
-                    ? Expression.Constant(value, type)
-                    : Expression.Default(type);
+            var list = new List<Expression>(parameters.Length);
 
-            // The default value of a struct, as in 'Guid guid = default', is also stored as null.
-            if (value is null)
-                return type.IsValueType && !type.IsNullable()
-                    ? Expression.Default(type)
-                    : Expression.Constant(null, type);
+            for (var i = 0; i < count; i++)
+            {
+                var parameter = parameters[i];
 
-            // The default value of a nullable enum is stored as its underlying integer.
-            var underlyingType = Nullable.GetUnderlyingType(type) ?? type;
-            if (underlyingType.IsEnum && value.GetType() != underlyingType)
-                value = Enum.ToObject(underlyingType, value);
+                if (i < args.Count)
+                {
+                    if (ConvertDelegateArgument(nodes[i], args[i], parameter.ParameterType) is not { } argument)
+                        return null;
 
-            return Expression.Constant(value, type);
+                    list.Add(argument);
+                }
+                else if (parameter.IsOptional)
+                {
+                    list.Add(CreateDefaultArgument(parameter));
+                }
+                else
+                {
+                    return null;
+                }
+            }
+
+            if (count < parameters.Length)
+            {
+                var elementType = parameters[count].ParameterType.GetElementType()!;
+                var elements = new List<Expression>();
+
+                for (var i = count; i < args.Count; i++)
+                {
+                    if (ConvertDelegateArgument(nodes[i], args[i], elementType) is not { } element)
+                        return null;
+
+                    elements.Add(element);
+                }
+
+                list.Add(Expression.NewArrayInit(elementType, elements));
+            }
+
+            return list;
         }
+    }
 
-        static Expression Convert(Expression argument, Type conversionType)
+    /// <summary>
+    /// Converts an argument of a delegate invocation to the type of its parameter.
+    /// </summary>
+    /// <param name="node">The node of the argument.</param>
+    /// <param name="argument">The expression of the argument.</param>
+    /// <param name="type">The type of the parameter.</param>
+    /// <returns>
+    /// The converted argument, or <see langword="null" /> if the argument does not convert implicitly to the type.
+    /// </returns>
+    private static Expression? ConvertDelegateArgument(Expr node, Expression argument, Type type)
+    {
+        // Parameters passed by reference are not supported.
+        if (type.IsByRef || type.IsPointer)
+            return null;
+
+        // The null literal converts to a reference type, a nullable value type, or a struct with a user-defined
+        // implicit conversion from such a type. An expression tree cannot contain a value of a ref struct type.
+        if (IsNullLiteral(node))
+            return !type.IsValueType || type.IsNullable()
+                || !type.IsByRefLike && TypeUtils.FindNullLiteralConversionOperators(type).Count != 0
+                ? ConvertNullLiteral(type)
+                : null;
+
+        return TypeUtils.HasImplicitConversion(argument.Type, type) || HasConstantConversion(argument, type)
+            ? ConvertArgument(argument, type)
+            : null;
+    }
+
+    /// <summary>
+    /// Determines whether an integer constant converts implicitly to the specified type because of its value.
+    /// </summary>
+    /// <param name="argument">The expression to convert.</param>
+    /// <param name="type">The type to convert to.</param>
+    /// <returns>
+    /// <see langword="true" /> if the expression is an integer constant whose value converts to the type;
+    /// otherwise, <see langword="false" />.
+    /// </returns>
+    private static bool HasConstantConversion(Expression argument, Type type)
+    {
+        //
+        // 10.2.11 Implicit constant expression conversions
+        // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/conversions#10211-implicit-constant-expression-conversions
+        //
+        // A constant expression of type int can be converted to type sbyte, byte, short, ushort, uint, or ulong,
+        // provided the value of the constant expression is within the range of the destination type.
+        // A constant expression of type long can be converted to type ulong, provided the value of the constant
+        // expression is not negative.
+        //
+        // 10.2.4 Implicit enumeration conversions
+        // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/conversions#1024-implicit-enumeration-conversions
+        //
+        // An implicit enumeration conversion permits a constant expression with any integer type and the value zero
+        // to be converted to any enum type and to any nullable value type whose underlying type is an enum type.
+        //
+
+        // Of such constant expressions, only a literal and a negated literal are recognized. A conversion
+        // to the nullable form of a type follows the conversion to the type itself.
+        var value = argument switch
         {
-            if (argument.Type == conversionType)
+            ConstantExpression constant => constant.Value,
+            UnaryExpression { NodeType: ExpressionType.Negate, Operand: ConstantExpression { Value: int number } } => -number,
+            UnaryExpression { NodeType: ExpressionType.Negate, Operand: ConstantExpression { Value: long number } } => -number,
+            _ => null
+        };
+
+        type = type.GetNonNullableType();
+
+        if (type.IsEnum)
+            return value is 0 or 0u or 0L or 0UL;
+
+        return value switch
+        {
+            int number => Type.GetTypeCode(type) switch
+            {
+                TypeCode.SByte => number is >= sbyte.MinValue and <= sbyte.MaxValue,
+                TypeCode.Byte => number is >= byte.MinValue and <= byte.MaxValue,
+                TypeCode.Int16 => number is >= short.MinValue and <= short.MaxValue,
+                TypeCode.UInt16 => number is >= ushort.MinValue and <= ushort.MaxValue,
+                TypeCode.UInt32 or TypeCode.UInt64 => number >= 0,
+                _ => false
+            },
+            long number => type == typeof(ulong) && number >= 0,
+            _ => false
+        };
+    }
+
+    /// <summary>
+    /// Creates the default argument for an optional parameter or a parameter array without arguments.
+    /// </summary>
+    /// <param name="parameter">The parameter.</param>
+    /// <returns>
+    /// The expression of the default value of the parameter.
+    /// </returns>
+    private static Expression CreateDefaultArgument(ParameterInfo parameter)
+    {
+        var type = parameter.ParameterType;
+        var value = parameter.DefaultValue;
+
+        // A parameter declared with [Optional] and without a default value gets Type.Missing
+        // if its type is object, and the default value of its type otherwise, as in C#.
+        if (value is Missing)
+            return type == typeof(object)
+                ? Expression.Constant(value, type)
+                : Expression.Default(type);
+
+        // The default value of a struct, as in 'Guid guid = default', is also stored as null.
+        if (value is null)
+            return type.IsValueType && !type.IsNullable()
+                ? Expression.Default(type)
+                : Expression.Constant(null, type);
+
+        // The default value of a nullable enum is stored as its underlying integer.
+        var underlyingType = Nullable.GetUnderlyingType(type) ?? type;
+        if (underlyingType.IsEnum && value.GetType() != underlyingType)
+            value = Enum.ToObject(underlyingType, value);
+
+        return Expression.Constant(value, type);
+    }
+
+    /// <summary>
+    /// Converts an argument to the type of its parameter.
+    /// </summary>
+    /// <param name="argument">The expression of the argument.</param>
+    /// <param name="type">The type of the parameter.</param>
+    /// <returns>
+    /// The argument itself if it is of the type or of a class assignable to it; otherwise, the conversion of the argument.
+    /// </returns>
+    private static Expression ConvertArgument(Expression argument, Type type)
+    {
+        if (argument.Type == type)
+            return argument;
+
+        if (argument.Type.IsClass)
+            if (type.IsAssignableFrom(argument.Type))
                 return argument;
 
-            if (argument.Type.IsClass)
-                if (conversionType.IsAssignableFrom(argument.Type))
-                    return argument;
-
-            return Expression.Convert(argument, conversionType);
-        }
+        return Expression.Convert(argument, type);
     }
 
     private static Expression ApplyBinaryExpression(Identifier op, Func<Expression, Expression, Expression> apply, Expression lhs, Expression rhs)

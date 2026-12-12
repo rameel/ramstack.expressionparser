@@ -675,6 +675,66 @@ public class ExpressionParserTest
     public void Evaluate_DelegateMember_CallsDelegateAndItsMethods(string expression, object expected) =>
         Assert.That(ExpressionParser.Evaluate(expression, new DelegateContext()), Is.TypeOf(expected.GetType()).And.EqualTo(expected));
 
+    // As in C#, an argument converts implicitly to the parameter of the delegate, including an integer constant
+    // within the range of the parameter type, the null literal, and a user-defined implicit conversion.
+    [TestCase("Doubler('a')", 194)]
+    [TestCase("Halver(3)", "1.5")]
+    [TestCase("Negator(1)", -1L)]
+    [TestCase("Small(255)", 255)]
+    [TestCase("Offset(-128)", -128)]
+    [TestCase("Huge(5000000000L)", 5000000000UL)]
+    [TestCase("Day(0)", "Sunday")]
+    [TestCase("""Describe("a")""", "a")]
+    [TestCase("Describe(null)", "<null>")]
+    [TestCase("Length(null)", -1)]
+    [TestCase("Optional(null)", -1)]
+    public void Evaluate_DelegateArgumentWithImplicitConversion_CallsDelegate(string expression, object expected) =>
+        Assert.That(ExpressionParser.Evaluate(expression, new DelegateContext()), Is.TypeOf(expected.GetType()).And.EqualTo(expected));
+
+    // As in C#, the null literal alone is passed as the parameter array itself.
+    [TestCase("""Join("a", "b")""", "a,b")]
+    [TestCase("Join()", "")]
+    [TestCase("Join(Words)", "x,y")]
+    [TestCase("Join(null)", "<null array>")]
+    [TestCase("""Join("a", null)""", "a,<null>")]
+    [TestCase("Scale(3)", 6)]
+    [TestCase("Scale(3, 10)", 30)]
+    public void Evaluate_DelegateWithParamArrayOrOptionalParameter_CallsDelegate(string expression, object expected) =>
+        Assert.That(ExpressionParser.Evaluate(expression, new DelegateContext()), Is.TypeOf(expected.GetType()).And.EqualTo(expected));
+
+    [TestCase("Doubler(1.9)", "Delegate 'System.Func`2[System.Int32,System.Int32]' has some invalid arguments.")]
+    [TestCase("Doubler(4000000000L)", "Delegate 'System.Func`2[System.Int32,System.Int32]' has some invalid arguments.")]
+    [TestCase("Doubler(1, 2, 3)", "Delegate 'System.Func`2[System.Int32,System.Int32]' has some invalid arguments.")]
+    [TestCase("Doubler()", "Delegate 'System.Func`2[System.Int32,System.Int32]' has some invalid arguments.")]
+    [TestCase("""Doubler("s")""", "Delegate 'System.Func`2[System.Int32,System.Int32]' has some invalid arguments.")]
+    [TestCase("Doubler(null)", "Delegate 'System.Func`2[System.Int32,System.Int32]' has some invalid arguments.")]
+    [TestCase("Small(300)", "Delegate 'System.Func`2[System.Byte,System.Int32]' has some invalid arguments.")]
+    [TestCase("Small(-1)", "Delegate 'System.Func`2[System.Byte,System.Int32]' has some invalid arguments.")]
+    [TestCase("Day(1)", "Delegate 'System.Func`2[System.DayOfWeek,System.String]' has some invalid arguments.")]
+    public void Parse_DelegateWithInvalidArguments_ReturnsError(string expression, string expected)
+    {
+        var parameter = Expression.Parameter(typeof(DelegateContext), "c");
+        var result = ExpressionParser.Parse(expression, new ContextAwareBinder(parameter));
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ErrorMessage, Is.EqualTo(expected));
+        Assert.That(result.Exception, Is.Null);
+    }
+
+    // Delegate and MulticastDelegate have no Invoke method, so a member of these types cannot be invoked, as in C#.
+    [TestCase("Untyped()", "Non-invocable member 'Untyped' cannot be used like a method.")]
+    [TestCase("Multicast()", "Non-invocable member 'Multicast' cannot be used like a method.")]
+    [TestCase("Self.Untyped()", "Non-invocable member 'Untyped' cannot be used like a method.")]
+    public void Parse_DelegateWithoutInvokeMethod_ReturnsError(string expression, string expected)
+    {
+        var parameter = Expression.Parameter(typeof(DelegateContext), "c");
+        var result = ExpressionParser.Parse(expression, new ContextAwareBinder(parameter));
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ErrorMessage, Is.EqualTo(expected));
+        Assert.That(result.Exception, Is.Null);
+    }
+
     [TestCase("StaticDelegates.Tripler(2)")]
     [TestCase("StaticDelegates.Tripler.Invoke(2)")]
     public void Evaluate_StaticDelegateMemberOfType_CallsDelegate(string expression)
@@ -1687,7 +1747,26 @@ public class ExpressionParserTest
     public class DelegateContext
     {
         public Func<int, int> Doubler { get; } = x => x * 2;
+        public Func<decimal, string> Halver { get; } = x => (x / 2).ToString(CultureInfo.InvariantCulture);
+        public Func<long?, long?> Negator { get; } = x => -x;
+        public Func<byte, int> Small { get; } = x => x;
+        public Func<sbyte, int> Offset { get; } = x => x;
+        public Func<ulong, ulong> Huge { get; } = x => x;
+        public Func<DayOfWeek, string> Day { get; } = day => day.ToString();
+        public Func<Tag, string?> Describe { get; } = tag => tag.Text;
+        public Func<string?, int> Length { get; } = text => text?.Length ?? -1;
+        public Func<int?, int> Optional { get; } = x => x ?? -1;
+        public Joiner Join { get; } = values => values is null ? "<null array>" : string.Join(",", values.Select(v => v ?? "<null>"));
+        public Scaler Scale { get; } = (x, factor) => x * factor;
+        public string?[] Words { get; } = ["x", "y"];
+        public Delegate Untyped { get; } = () => 1;
+        public MulticastDelegate Multicast { get; } = () => 1;
+        public DelegateContext Self => this;
     }
+
+    public delegate string Joiner(params string?[]? values);
+
+    public delegate int Scaler(int x, int factor = 2);
 
     public static class StaticDelegates
     {
