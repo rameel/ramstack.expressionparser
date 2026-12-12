@@ -122,16 +122,36 @@ public partial class ExpressionBuilder(Binder binder) : ExprVisitor<Expression>
 
         Expression ProcessArray()
         {
-            for (var i = 0; i < argumentTypes.Length; i++)
-            {
-                var argumentType = argumentTypes[i];
-                if (argumentType != typeof(int))
-                {
-                    if (!TypeUtils.CanConvertPrimitive(argumentType, typeof(int)) && TypeUtils.FindConversionOperator(argumentType, typeof(int)) is null)
-                        Error.MissingImplicitConversion(argumentType, typeof(int));
+            //
+            // 12.8.12.2 Array access
+            // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/expressions#128122-array-access
+            //
+            // For each index expression in the argument_list in order, from left to right:
+            // * The index expression is evaluated, let the type of the resultant value be T;
+            // * This value is then converted to the first of the types: int, uint, long, ulong, or for single rank
+            //   array access only, Index or Range; for which an implicit conversion (§10.2) from T exists.
+            //
 
-                    arguments[i] = Expression.Convert(arguments[i], typeof(int));
+            // An expression tree accepts only an index of type int, so an index of another type is converted to int
+            // with an overflow check, as in C#. C# does not allow Index and Range in an expression tree either.
+            for (var i = 0; i < arguments.Length; i++)
+            {
+                var argument = arguments[i];
+                var index = ApplyImplicitConversion(argument, typeof(int));
+
+                if (index is null)
+                {
+                    var converted = ApplyImplicitConversion(argument, typeof(uint))
+                        ?? ApplyImplicitConversion(argument, typeof(long))
+                        ?? ApplyImplicitConversion(argument, typeof(ulong));
+
+                    if (converted is null)
+                        Error.MissingImplicitConversion(argument.Type, typeof(int));
+
+                    index = Expression.ConvertChecked(converted, typeof(int));
                 }
+
+                arguments[i] = index;
             }
 
             return Expression.ArrayAccess(self, arguments);
