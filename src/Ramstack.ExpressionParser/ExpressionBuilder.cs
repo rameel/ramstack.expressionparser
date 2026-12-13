@@ -78,8 +78,12 @@ public partial class ExpressionBuilder(Binder binder) : ExprVisitor<Expression>
                 rhs = ApplyBooleanConversion(rhs);
                 break;
 
+            // As in C#, string concatenation is a predefined operator, so it is selected only if the type
+            // of the other operand provides no applicable user-defined operator.
             case "+" when lhsType == typeof(string) || rhsType == typeof(string):
-                return ApplyStringConcatenation(lhs, rhs);
+                return ApplyUserDefinedStringAddition(expr.Operator, lhs, rhs) is { } addition
+                    ? addition
+                    : ApplyStringConcatenation(lhs, rhs);
         }
 
         // The factory is resolved outside the try block, so that an unknown operator fails with NotSupportedException

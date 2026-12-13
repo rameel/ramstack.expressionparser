@@ -312,6 +312,60 @@ partial class ExpressionBuilder
     }
 
     /// <summary>
+    /// Applies the user-defined <c>+</c> operator that C# selects for a string operand and an operand of another type.
+    /// </summary>
+    /// <param name="op">The <see cref="Identifier" /> representing the operator.</param>
+    /// <param name="lhs">The expression of the left operand.</param>
+    /// <param name="rhs">The expression of the right operand.</param>
+    /// <returns>
+    /// The <see cref="BinaryExpression" /> that applies the operator, or <see langword="null" /> if the operand types
+    /// provide no applicable operator.
+    /// </returns>
+    private static BinaryExpression? ApplyUserDefinedStringAddition(Identifier op, Expression lhs, Expression rhs)
+    {
+        //
+        // 12.4.5 Binary operator overload resolution
+        // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/expressions#1245-binary-operator-overload-resolution
+        //
+        // If the set of candidate user-defined operators is not empty, then this becomes the set of candidate operators
+        // for the operation. Otherwise, the predefined binary operator «op» implementations, including their lifted
+        // forms, become the set of candidate operators for the operation.
+        //
+        // 12.4.6 Candidate user-defined operators
+        // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/expressions#1246-candidate-user-defined-operators
+        //
+        // * For all operator «op» declarations in T₀ and all lifted forms of such operators, if at least one operator
+        //   is applicable (§12.6.4.2) with respect to the argument list A, then the set of candidate operators consists
+        //   of all such applicable operators in T₀.
+        // * Otherwise, if T₀ is object, the set of candidate operators is empty.
+        // * Otherwise, the set of candidate operators provided by T₀ is the set of candidate operators provided by
+        //   the direct base class of T₀, or the effective base class of T₀ if T₀ is a type parameter.
+        //
+
+        // The string type declares no operators, so only the type of the other operand and its base classes provide
+        // candidates. A lifted form needs operands of value types, so an operator with a string parameter has none.
+        // As for a method call, MethodResolver considers an operator of a base class only if the derived class
+        // declares no applicable one.
+        var type = (lhs.Type == typeof(string) ? rhs.Type : lhs.Type).GetNonNullableType();
+
+        var operators = type
+            .GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.FlattenHierarchy)
+            .Where(m => m.Name == "op_Addition")
+            .ToArray();
+
+        if (operators.Length == 0 || MethodResolver.ResolveMethod(operators, [lhs.Type, rhs.Type]) is not MethodInfo method)
+            return null;
+
+        var parameters = method.GetParameters();
+
+        return ApplyUserDefinedOperator(
+            op,
+            method,
+            ConvertArgument(lhs, parameters[0].ParameterType),
+            ConvertArgument(rhs, parameters[1].ParameterType));
+    }
+
+    /// <summary>
     /// Creates a <c>string.Concat</c> call for the <c>+</c> operator when at least one of its operands is a string.
     /// </summary>
     /// <param name="lhs">The expression of the left operand.</param>
