@@ -310,6 +310,31 @@ public class ExpressionParserTest
         }
     }
 
+    private static IEnumerable<TestCaseData> NullCoalescingOnReferenceTypeSource
+    {
+        get
+        {
+            // a converts to B
+            yield return Case("Name ?? Obj", c => c.Name ?? c.Obj);
+            yield return Case("Circle ?? Shape", c => c.Circle ?? c.Shape);
+            yield return Case("Name ?? Comparable", c => c.Name ?? c.Comparable);
+            yield return Case("Text ?? Name", c => c.Text ?? c.Name);
+            yield return Case("Number ?? Count", c => c.Number ?? c.Count);
+
+            // b converts to A
+            yield return Case("Obj ?? Name", c => c.Obj ?? c.Name);
+            yield return Case("Shape ?? Circle", c => c.Shape ?? c.Circle);
+            yield return Case("Obj ?? Count", c => c.Obj ?? c.Count);
+            yield return Case("Obj ?? NullableInt", c => c.Obj ?? c.NullableInt);
+            yield return Case("Comparable ?? Count", c => c.Comparable ?? c.Count);
+            yield return Case("Name ?? Text", c => c.Name ?? c.Text);
+            yield return Case("Name ?? null", c => c.Name ?? null);
+
+            static TestCaseData Case<T>(string expression, Expression<Func<CoalescingContext, T>> expected) =>
+                new TestCaseData(expression, expected).SetArgDisplayNames(expression);
+        }
+    }
+
     [OneTimeSetUp]
     public void Setup()
     {
@@ -1021,6 +1046,47 @@ public class ExpressionParserTest
     [TestCase("null ?? NullableInt", typeof(int?), 5)]
     public void Evaluate_NullCoalescingOnNullable_ReturnsTypeOfCSharp(string expression, Type type, object? expected) =>
         AssertNullableResult(expression, type, expected);
+
+    [TestCaseSource(nameof(NullCoalescingOnReferenceTypeSource))]
+    public void Parse_NullCoalescingOnReferenceType_BuildsTreeOfCSharp(string expression, LambdaExpression expected)
+    {
+        var result = ExpressionParser.Parse(expression, new ContextAwareBinder(expected.Parameters[0]));
+
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(result.Value!.ToString(), Is.EqualTo(expected.Body.ToString()));
+
+        // The string form of the tree shows neither the conversion lambda nor the type of the result.
+        Assert.That(DescribeNodes(result.Value), Is.EqualTo(DescribeNodes(expected.Body)));
+    }
+
+    [TestCase("Name ?? Obj", typeof(object), "n")]
+    [TestCase("NullName ?? Obj", typeof(object), "o")]
+    [TestCase("NullObj ?? Count", typeof(object), 3)]
+    [TestCase("NullObj ?? NullInt", typeof(object), null)]
+    [TestCase("Text ?? Name", typeof(string), "text")]
+    [TestCase("NullText ?? Name", typeof(string), "n")]
+    [TestCase("NullNumber ?? Count", typeof(int), 3)]
+    [TestCase("Name ?? NullName ?? Obj", typeof(object), "n")]
+    [TestCase("NullName ?? null", typeof(string), null)]
+    [TestCase("null ?? Name", typeof(string), "n")]
+    [TestCase("null ?? NullName", typeof(string), null)]
+    [TestCase("(null ?? Name).Length", typeof(int), 1)]
+    [TestCase("null ?? null ?? Name", typeof(string), "n")]
+    public void Evaluate_NullCoalescingOnReferenceType_ReturnsTypeOfCSharp(string expression, Type type, object? expected) =>
+        AssertResult(new CoalescingContext(), expression, type, expected);
+
+    // C# rejects these expressions as well.
+    [TestCase("Name ?? Count", "Operator '??' cannot be applied to operands of type 'System.String' and 'System.Int32'.")]
+    [TestCase("Comparable ?? Convertible", "Operator '??' cannot be applied to operands of type 'System.IComparable' and 'System.IConvertible'.")]
+    [TestCase("null ?? null", "Operator '??' cannot be applied to operands of type 'System.Object' and 'System.Object'.")]
+    public void Parse_NullCoalescingWithoutResultType_ReturnsError(string expression, string expected)
+    {
+        var parameter = Expression.Parameter(typeof(CoalescingContext), "c");
+        var result = ExpressionParser.Parse(expression, new ContextAwareBinder(parameter));
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ErrorMessage, Is.EqualTo(expected));
+    }
 
     [TestCaseSource(nameof(LiftedBinaryOperatorSource))]
     public void Evaluate_LiftedBinaryOperator_ReturnsNullableResult(string expression, Type type, object? expected) =>
@@ -2463,6 +2529,39 @@ public class ExpressionParserTest
         public short ShortValue { get; } = 1;
         public char CharValue { get; } = 'a';
         public int IntValue { get; } = 1;
+    }
+
+    public class CoalescingContext
+    {
+        public string Name { get; } = "n";
+        public string? NullName { get; }
+        public object Obj { get; } = "o";
+        public object? NullObj { get; }
+        public int Count { get; } = 3;
+        public int? NullableInt { get; } = 5;
+        public int? NullInt { get; }
+        public IComparable Comparable { get; } = "c";
+        public IConvertible Convertible { get; } = "v";
+        public Shape Shape { get; } = new();
+        public Circle Circle { get; } = new();
+        public TextSource Text { get; } = new();
+        public TextSource? NullText { get; }
+        public NumberSource Number { get; } = new();
+        public NumberSource? NullNumber { get; }
+    }
+
+    public class Shape;
+
+    public sealed class Circle : Shape;
+
+    public sealed class TextSource
+    {
+        public static implicit operator string(TextSource _) => "text";
+    }
+
+    public sealed class NumberSource
+    {
+        public static implicit operator int(NumberSource _) => 42;
     }
 
     public class ArrayContext
