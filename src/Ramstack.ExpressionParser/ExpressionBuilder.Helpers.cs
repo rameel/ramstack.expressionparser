@@ -86,8 +86,10 @@ partial class ExpressionBuilder
 
     private static Expression? ApplyImplicitConversion(Expression expression, Type conversionType)
     {
+        // An implicit reference conversion, including one from an interface type to object or to a base interface,
+        // leaves the expression as is.
         if (expression.Type == conversionType
-            || expression.Type.IsClass && conversionType.IsAssignableFrom(expression.Type))
+            || !expression.Type.IsValueType && conversionType.IsAssignableFrom(expression.Type))
             return expression;
 
         // A boxing conversion, for example of a number to object.

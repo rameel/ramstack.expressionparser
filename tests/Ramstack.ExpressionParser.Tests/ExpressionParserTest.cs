@@ -320,6 +320,8 @@ public class ExpressionParserTest
             yield return Case("Name ?? Comparable", c => c.Name ?? c.Comparable);
             yield return Case("Text ?? Name", c => c.Text ?? c.Name);
             yield return Case("Number ?? Count", c => c.Number ?? c.Count);
+            yield return Case("Comparable ?? Obj", c => c.Comparable ?? c.Obj);
+            yield return Case("Chars ?? Enumerable", c => c.Chars ?? c.Enumerable);
 
             // b converts to A
             yield return Case("Obj ?? Name", c => c.Obj ?? c.Name);
@@ -328,9 +330,11 @@ public class ExpressionParserTest
             yield return Case("Obj ?? NullableInt", c => c.Obj ?? c.NullableInt);
             yield return Case("Comparable ?? Count", c => c.Comparable ?? c.Count);
             yield return Case("Name ?? Text", c => c.Name ?? c.Text);
+            yield return Case("Obj ?? Comparable", c => c.Obj ?? c.Comparable);
+            yield return Case("Enumerable ?? Chars", c => c.Enumerable ?? c.Chars);
             yield return Case("Name ?? null", c => c.Name ?? null);
 
-            static TestCaseData Case<T>(string expression, Expression<Func<CoalescingContext, T>> expected) =>
+            static TestCaseData Case<T>(string expression, Expression<Func<ReferenceConversionContext, T>> expected) =>
                 new TestCaseData(expression, expected).SetArgDisplayNames(expression);
         }
     }
@@ -1073,7 +1077,7 @@ public class ExpressionParserTest
     [TestCase("(null ?? Name).Length", typeof(int), 1)]
     [TestCase("null ?? null ?? Name", typeof(string), "n")]
     public void Evaluate_NullCoalescingOnReferenceType_ReturnsTypeOfCSharp(string expression, Type type, object? expected) =>
-        AssertResult(new CoalescingContext(), expression, type, expected);
+        AssertResult(new ReferenceConversionContext(), expression, type, expected);
 
     // C# rejects these expressions as well.
     [TestCase("Name ?? Count", "Operator '??' cannot be applied to operands of type 'System.String' and 'System.Int32'.")]
@@ -1081,7 +1085,7 @@ public class ExpressionParserTest
     [TestCase("null ?? null", "Operator '??' cannot be applied to operands of type 'System.Object' and 'System.Object'.")]
     public void Parse_NullCoalescingWithoutResultType_ReturnsError(string expression, string expected)
     {
-        var parameter = Expression.Parameter(typeof(CoalescingContext), "c");
+        var parameter = Expression.Parameter(typeof(ReferenceConversionContext), "c");
         var result = ExpressionParser.Parse(expression, new ContextAwareBinder(parameter));
 
         Assert.That(result.Success, Is.False);
@@ -1176,6 +1180,25 @@ public class ExpressionParserTest
     [TestCase("Flag ? NullDay : Day", typeof(DayOfWeek?), null)]
     public void Evaluate_ConditionalWithNullableBranch_ReturnsNullableType(string expression, Type type, object? expected) =>
         AssertNullableResult(expression, type, expected);
+
+    // As in C#, a value of an interface type converts implicitly to object and to the interfaces it inherits.
+    [TestCase("Flag ? Obj : Comparable", typeof(object), "o")]
+    [TestCase("!Flag ? Obj : Comparable", typeof(object), "c")]
+    [TestCase("Flag ? Chars : Enumerable", typeof(System.Collections.IEnumerable), "ab")]
+    [TestCase("Flag ? Enumerable : Chars", typeof(System.Collections.IEnumerable), "cd")]
+    public void Evaluate_ConditionalWithInterfaceBranch_ReturnsTypeOfCSharp(string expression, Type type, object? expected) =>
+        AssertResult(new ReferenceConversionContext(), expression, type, expected);
+
+    [Test]
+    public void Parse_ConditionalWithUnrelatedInterfaceBranches_ReturnsError()
+    {
+        var parameter = Expression.Parameter(typeof(ReferenceConversionContext), "c");
+        var result = ExpressionParser.Parse("Flag ? Comparable : Convertible", new ContextAwareBinder(parameter));
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ErrorMessage, Is.EqualTo(
+            "Operator '?:' cannot be applied to operands of type 'System.IComparable' and 'System.IConvertible'."));
+    }
 
     [TestCase("NullableDouble + NullableDecimal", "Operator '+' cannot be applied to operands of type 'System.Nullable`1[System.Double]' and 'System.Nullable`1[System.Decimal]'.")]
     [TestCase("NullableULong + NullableInt", "Operator '+' cannot be applied to operands of type 'System.Nullable`1[System.UInt64]' and 'System.Nullable`1[System.Int32]'.")]
@@ -2531,7 +2554,7 @@ public class ExpressionParserTest
         public int IntValue { get; } = 1;
     }
 
-    public class CoalescingContext
+    public class ReferenceConversionContext
     {
         public string Name { get; } = "n";
         public string? NullName { get; }
@@ -2542,6 +2565,9 @@ public class ExpressionParserTest
         public int? NullInt { get; }
         public IComparable Comparable { get; } = "c";
         public IConvertible Convertible { get; } = "v";
+        public IEnumerable<char> Chars { get; } = "ab";
+        public System.Collections.IEnumerable Enumerable { get; } = "cd";
+        public bool Flag { get; } = true;
         public Shape Shape { get; } = new();
         public Circle Circle { get; } = new();
         public TextSource Text { get; } = new();
