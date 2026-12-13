@@ -339,6 +339,25 @@ public class ExpressionParserTest
         }
     }
 
+    private static IEnumerable<TestCaseData> StringAdditionWithUserDefinedOperatorSource
+    {
+        get
+        {
+            yield return Case("Title + Name", c => c.Title + c.Name);
+            yield return Case("Title + NullName", c => c.Title + c.NullName);
+            yield return Case("Title + Name + \"x\"", c => c.Title + c.Name + "x");
+            yield return Case("Subtitle + Name", c => c.Subtitle + c.Name);
+            yield return Case("Name + Greeting", c => c.Name + c.Greeting);
+            yield return Case("Holder + Name", c => c.Holder + c.Name);
+            yield return Case("Badge + Name", c => c.Badge + c.Name);
+            yield return Case("Note + Name", c => c.Note + c.Name);
+            yield return Case("Memo + Name", c => c.Memo + c.Name);
+
+            static TestCaseData Case<T>(string expression, Expression<Func<StringAdditionContext, T>> expected) =>
+                new TestCaseData(expression, expected).SetArgDisplayNames(expression);
+        }
+    }
+
     [OneTimeSetUp]
     public void Setup()
     {
@@ -1199,6 +1218,37 @@ public class ExpressionParserTest
         Assert.That(result.ErrorMessage, Is.EqualTo(
             "Operator '?:' cannot be applied to operands of type 'System.IComparable' and 'System.IConvertible'."));
     }
+
+    [TestCaseSource(nameof(StringAdditionWithUserDefinedOperatorSource))]
+    public void Parse_StringAdditionWithUserDefinedOperator_BuildsTreeOfCSharp(string expression, LambdaExpression expected)
+    {
+        var result = ExpressionParser.Parse(expression, new ContextAwareBinder(expected.Parameters[0]));
+
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(result.Value!.ToString(), Is.EqualTo(expected.Body.ToString()));
+
+        // The string form of the tree shows neither the operator method nor the type of the result.
+        Assert.That(DescribeNodes(result.Value), Is.EqualTo(DescribeNodes(expected.Body)));
+    }
+
+    // As in C#, a user-defined operator applicable to the operands takes precedence over string concatenation.
+    [TestCase("(Title + Name).Text", "tn")]
+    [TestCase("(Title + NullName).Text", "t")]
+    [TestCase("""(Title + Name + "x").Text""", "tnx")]
+    [TestCase("(Subtitle + Name).Text", "sn")]
+    [TestCase("(Name + Greeting).Text", "ng")]
+    [TestCase("(Holder + Name).Value", "n")]
+    [TestCase("(Badge + Name).Text", "bn")]
+    [TestCase("(Note + Name).Text", "o, string n")]
+    [TestCase("(Memo + Name).Text", "mn")]
+    // Without an applicable user-defined operator, the operands are concatenated.
+    [TestCase("Name + Title", "nTitle(t)")]
+    [TestCase(""" "x" + Title + Name""", "xTitle(t)n")]
+    [TestCase("Greeting + Name", "Greeting(g)n")]
+    [TestCase("Name + Holder", "nHolder(h)")]
+    [TestCase("NullableBadge + Name", "Badge { Text = nb }n")]
+    public void Evaluate_StringAdditionWithUserDefinedOperator_ReturnsResultOfCSharp(string expression, string expected) =>
+        AssertResult(new StringAdditionContext(), expression, typeof(string), expected);
 
     [TestCase("NullableDouble + NullableDecimal", "Operator '+' cannot be applied to operands of type 'System.Nullable`1[System.Double]' and 'System.Nullable`1[System.Decimal]'.")]
     [TestCase("NullableULong + NullableInt", "Operator '+' cannot be applied to operands of type 'System.Nullable`1[System.UInt64]' and 'System.Nullable`1[System.Int32]'.")]
@@ -2588,6 +2638,80 @@ public class ExpressionParserTest
     public sealed class NumberSource
     {
         public static implicit operator int(NumberSource _) => 42;
+    }
+
+    public class StringAdditionContext
+    {
+        public string Name { get; } = "n";
+        public string? NullName { get; }
+        public Title Title { get; } = new("t");
+        public Subtitle Subtitle { get; } = new("s");
+        public Greeting Greeting { get; } = new("g");
+        public Holder<string> Holder { get; } = new("h");
+        public Badge Badge { get; } = new("b");
+        public Badge? NullableBadge { get; } = new("nb");
+        public Note Note { get; } = new("o");
+        public Memo Memo { get; } = new("m");
+    }
+
+    public class Title(string text)
+    {
+        public string Text { get; } = text;
+
+        public static Title operator +(Title title, string? suffix) =>
+            new(title.Text + suffix);
+
+        public override string ToString() =>
+            $"Title({Text})";
+    }
+
+    public sealed class Subtitle(string text) : Title(text);
+
+    public sealed class Greeting(string text)
+    {
+        public string Text { get; } = text;
+
+        public static Greeting operator +(string? prefix, Greeting greeting) =>
+            new(prefix + greeting.Text);
+
+        public override string ToString() =>
+            $"Greeting({Text})";
+    }
+
+    public sealed class Holder<T>(T value)
+    {
+        public T Value { get; } = value;
+
+        public static Holder<T> operator +(Holder<T> holder, T value) =>
+            new(value);
+
+        public override string ToString() =>
+            $"Holder({Value})";
+    }
+
+    public readonly record struct Badge(string Text)
+    {
+        public static Badge operator +(Badge badge, string? suffix) =>
+            new(badge.Text + suffix);
+    }
+
+    public sealed class Note(string text)
+    {
+        public string Text { get; } = text;
+
+        public static Note operator +(Note note, string? suffix) =>
+            new($"{note.Text}, string {suffix}");
+
+        public static Note operator +(Note note, object? suffix) =>
+            new($"{note.Text}, object {suffix}");
+    }
+
+    public sealed class Memo(string text)
+    {
+        public string Text { get; } = text;
+
+        public static Memo operator +(Memo memo, object? suffix) =>
+            new(memo.Text + suffix);
     }
 
     public class ArrayContext
