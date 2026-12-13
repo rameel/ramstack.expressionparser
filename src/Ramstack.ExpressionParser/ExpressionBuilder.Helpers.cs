@@ -90,6 +90,12 @@ partial class ExpressionBuilder
             || expression.Type.IsClass && conversionType.IsAssignableFrom(expression.Type))
             return expression;
 
+        // A boxing conversion, for example of a number to object.
+        if (expression.Type.IsValueType
+            && !conversionType.IsValueType
+            && conversionType.IsAssignableFrom(expression.Type))
+            return Expression.Convert(expression, conversionType);
+
         if (TypeUtils.CanConvertPrimitive(expression.Type, conversionType))
             return Expression.Convert(expression, conversionType);
 
@@ -177,8 +183,8 @@ partial class ExpressionBuilder
         if (ifTrue.Type == ifFalse.Type)
             return ifTrue.Type;
 
-        var trueToFalse = ApplyBranchConversion(ifTrue, ifFalse.Type);
-        var falseToTrue = ApplyBranchConversion(ifFalse, ifTrue.Type);
+        var trueToFalse = ApplyImplicitConversion(ifTrue, ifFalse.Type);
+        var falseToTrue = ApplyImplicitConversion(ifFalse, ifTrue.Type);
 
         if (trueToFalse is not null && falseToTrue is null)
         {
@@ -200,32 +206,62 @@ partial class ExpressionBuilder
     }
 
     /// <summary>
-    /// Creates a null-coalescing expression whose operands are converted to its result type.
+    /// Creates a null-coalescing expression of the type that C# selects for it.
     /// </summary>
-    /// <param name="op">The <see cref="Identifier" /> representing the operator.</param>
+    /// <param name="expr">The null-coalescing expression.</param>
     /// <param name="lhs">The expression of the left operand.</param>
     /// <param name="rhs">The expression of the right operand.</param>
     /// <returns>
     /// The null-coalescing expression.
     /// </returns>
-    private static BinaryExpression ApplyNullCoalescing(Identifier op, Expression lhs, Expression rhs)
+    private static BinaryExpression ApplyNullCoalescing(Expr.Binary expr, Expression lhs, Expression rhs)
     {
         //
-        // 12.15 The null coalescing operator
-        // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/expressions#1215-the-null-coalescing-operator
+        // 12.18 The null coalescing operator
+        // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/expressions#1218-the-null-coalescing-operator
         //
-        // In order of preference, the type of a ?? b is A₀, A, or B, where A is the type of a, B is the type of b,
-        // and A₀ is the underlying type of A if A is a nullable value type, or A otherwise:
+        // The type of the expression a ?? b depends on which implicit conversions are available on the operands.
+        // In order of preference, the type of a ?? b is A₀, A, or B, where A is the type of a (provided that a has
+        // a type), B is the type of b (provided that b has a type), and A₀ is the underlying type of A if A is
+        // a nullable value type, or A otherwise. Specifically, a ?? b is processed as follows:
         //
-        // * If A is a non-nullable value type, a compile-time error occurs.
-        // * Otherwise, if A is a nullable value type and an implicit conversion exists from b to A₀,
-        //   the result type is A₀.
-        // * Otherwise, if an implicit conversion exists from b to A, the result type is A.
-        // * Otherwise, if A is a nullable value type and an implicit conversion exists from A₀ to B,
-        //   the result type is B.
+        // * If A exists and is a non-nullable value type or a pointer type in unsafe code, a compile-time error
+        //   occurs.
+        // * Otherwise, if A exists and is a nullable value type and an implicit conversion exists from b to A₀,
+        //   the result type is A₀. At run-time, a is first evaluated. If a is not null, a is unwrapped to type A₀,
+        //   and this becomes the result. Otherwise, b is evaluated and converted to type A₀, and this becomes
+        //   the result.
+        // * Otherwise, if A exists and an implicit conversion exists from b to A, the result type is A. At run-time,
+        //   a is first evaluated. If a is not null, a becomes the result. Otherwise, b is evaluated and converted
+        //   to type A, and this becomes the result.
+        // * Otherwise, if A exists and is a nullable value type, b has a type B and an implicit conversion exists
+        //   from A₀ to B, the result type is B. At run-time, a is first evaluated. If a is not null, a is unwrapped
+        //   to type A₀ and converted to type B, and this becomes the result. Otherwise, b is evaluated and becomes
+        //   the result.
+        // * Otherwise, if b has a type B and an implicit conversion exists from a to B, the result type is B.
+        //   At run-time, a is first evaluated. If a is not null, a is converted to type B, and this becomes
+        //   the result. Otherwise, b is evaluated and becomes the result.
+        // * Otherwise, a and b are incompatible, and a compile-time error occurs.
         //
+        var op = expr.Operator;
         var lhsType = lhs.Type;
         var rhsType = rhs.Type;
+
+        // The null literal has no type, so the result type is the type of the other operand,
+        // to which the literal converts if that type accepts null.
+        var isLhsNull = IsNullLiteral(expr.Left);
+        var isRhsNull = IsNullLiteral(expr.Right);
+
+        if (isLhsNull || isRhsNull)
+        {
+            var type = isLhsNull ? rhsType : lhsType;
+            if (isLhsNull && isRhsNull || type.IsValueType && !type.IsNullable())
+                Error.NonApplicableBinaryOperator(op, lhsType, rhsType);
+
+            return isLhsNull
+                ? Expression.Coalesce(Expression.Constant(null, type), rhs)
+                : Expression.Coalesce(lhs, Expression.Constant(null, type));
+        }
 
         if (lhsType.IsValueType && !lhsType.IsNullable())
             Error.NonApplicableBinaryOperator(op, lhsType, rhsType);
@@ -254,6 +290,19 @@ partial class ExpressionBuilder
 
             if (converted is not null)
                 return Expression.Coalesce(converted, rhs);
+        }
+        else
+        {
+            // As in C#, for a reference conversion of a to B, the operands are used as is, and Expression selects B
+            // as the type of the result. A user-defined conversion is applied through a conversion lambda.
+            var parameter = Expression.Parameter(lhsType);
+            var conversion = ApplyImplicitConversion(parameter, rhsType);
+
+            if (conversion == parameter)
+                return Expression.Coalesce(lhs, rhs);
+
+            if (conversion is not null)
+                return Expression.Coalesce(lhs, rhs, Expression.Lambda(conversion, parameter));
         }
 
         Error.NonApplicableBinaryOperator(op, lhsType, rhsType);
@@ -384,9 +433,8 @@ partial class ExpressionBuilder
             return null;
 
         // These operators have no lifted forms. The literal takes the type of the other operand only if that type
-        // is nullable, since 'x ?? null' and 'null ?? x' are valid only for such an x; '&&' and '||' then reject
-        // the literal in the conversion to bool.
-        if (op.Name is "??" or "&&" or "||")
+        // is nullable, and the conversion to bool then rejects the literal.
+        if (op.Name is "&&" or "||")
         {
             if (operandType.IsNullable())
                 literal = Expression.Constant(null, operandType);
@@ -786,26 +834,6 @@ partial class ExpressionBuilder
             // As in the C# compiler, E - E is selected for '0 - x' over U - E, so the result is of the underlying type.
             lhs = Expression.Convert(lhs, rhsType);
         }
-    }
-
-    /// <summary>
-    /// Applies an implicit conversion of a branch of a conditional expression to the type of the other branch.
-    /// </summary>
-    /// <param name="expression">The expression of the branch.</param>
-    /// <param name="conversionType">The type of the other branch.</param>
-    /// <returns>
-    /// The converted expression, or <see langword="null" /> if no implicit conversion exists.
-    /// </returns>
-    private static Expression? ApplyBranchConversion(Expression expression, Type conversionType)
-    {
-        // ApplyImplicitConversion does not box values, so handle the boxing conversion here,
-        // for example of a number to a branch explicitly converted to object.
-        if (expression.Type.IsValueType
-            && !conversionType.IsValueType
-            && conversionType.IsAssignableFrom(expression.Type))
-            return Expression.Convert(expression, conversionType);
-
-        return ApplyImplicitConversion(expression, conversionType);
     }
 
     /// <summary>

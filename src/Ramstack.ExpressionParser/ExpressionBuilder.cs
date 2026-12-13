@@ -61,6 +61,10 @@ public partial class ExpressionBuilder(Binder binder) : ExprVisitor<Expression>
         var lhs = Visit(expr.Left);
         var rhs = Visit(expr.Right);
 
+        // The null-coalescing operator has its own rules for the null literal.
+        if (expr.Operator.Name == "??")
+            return ApplyNullCoalescing(expr, lhs, rhs);
+
         var lhsType = lhs.Type;
         var rhsType = rhs.Type;
 
@@ -73,9 +77,6 @@ public partial class ExpressionBuilder(Binder binder) : ExprVisitor<Expression>
                 lhs = ApplyBooleanConversion(lhs);
                 rhs = ApplyBooleanConversion(rhs);
                 break;
-
-            case "??":
-                return ApplyNullCoalescing(expr.Operator, lhs, rhs);
 
             case "+" when lhsType == typeof(string) || rhsType == typeof(string):
                 return ApplyStringConcatenation(lhs, rhs);
