@@ -310,6 +310,45 @@ public class ExpressionParserTest
         }
     }
 
+    private static IEnumerable<TestCaseData> NullLiteralOppositeClassSource
+    {
+        get
+        {
+            // The null literal converts to the parameter of the user-defined operator, and an operand of a derived class
+            // is passed without a conversion node. The conversion of the literal to string is better than to object.
+            yield return Case("Title + null", c => c.Title + null);
+            yield return Case("Subtitle + null", c => c.Subtitle + null);
+            yield return Case("null + Greeting", c => null + c.Greeting);
+            yield return Case("Holder + null", c => c.Holder + null);
+            yield return Case("Note + null", c => c.Note + null);
+            yield return Case("Memo + null", c => c.Memo + null);
+
+            // The operators of a base class are candidates only if the derived class declares no applicable operator.
+            yield return Case("Overlay + null", c => c.Overlay + null);
+            yield return Case("Appeal == null", c => c.Appeal == null);
+
+            // C# applies a user-defined equality operator rather than comparing references.
+            yield return Case("Verdict == null", c => c.Verdict == null);
+            yield return Case("null != Verdict", c => null != c.Verdict);
+            yield return Case("Name == null", c => c.Name == null);
+            yield return Case("null != Name", c => null != c.Name);
+            yield return Case("Release == null", c => c.Release == null);
+            yield return Case("Callback == null", c => c.Callback == null);
+
+            // Without an applicable user-defined operator, references are compared. C# applies the predefined equality
+            // operators of a delegate type rather than the operators of MulticastDelegate, and the C# compiler ignores
+            // these operators for an operand of type MulticastDelegate as well.
+            yield return Case("Obj == null", c => c.Obj == null);
+            yield return Case("null != Comparable", c => null != c.Comparable);
+            yield return Case("Handler == null", c => c.Handler == null);
+            yield return Case("null != Handler", c => null != c.Handler);
+            yield return Case("Multicast == null", c => c.Multicast == null);
+
+            static TestCaseData Case<T>(string expression, Expression<Func<ClassOperatorContext, T>> expected) =>
+                new TestCaseData(expression, expected).SetArgDisplayNames(expression);
+        }
+    }
+
     private static IEnumerable<TestCaseData> NullCoalescingOnReferenceTypeSource
     {
         get
@@ -1174,6 +1213,46 @@ public class ExpressionParserTest
     [TestCaseSource(nameof(NullLiteralOppositeStructSource))]
     public void Evaluate_NullLiteralOppositeStruct_SelectsOperatorOfCSharp(string expression, Type type, object? expected) =>
         AssertNullableResult(expression, type, expected);
+
+    [TestCaseSource(nameof(NullLiteralOppositeClassSource))]
+    public void Parse_NullLiteralOppositeClass_BuildsTreeOfCSharp(string expression, LambdaExpression expected)
+    {
+        var result = ExpressionParser.Parse(expression, new ContextAwareBinder(expected.Parameters[0]));
+
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(result.Value!.ToString(), Is.EqualTo(expected.Body.ToString()));
+
+        // The string form of the tree shows neither the operator method nor the type of the null literal.
+        Assert.That(DescribeNodes(result.Value), Is.EqualTo(DescribeNodes(expected.Body)));
+    }
+
+    [TestCase("(Title + null).Text", typeof(string), "t")]
+    [TestCase("(Subtitle + null).Text", typeof(string), "s")]
+    [TestCase("(null + Greeting).Text", typeof(string), "g")]
+    [TestCase("(Holder + null).Value", typeof(string), null)]
+    [TestCase("(Note + null).Text", typeof(string), "o, string ")]
+    [TestCase("(Memo + null).Text", typeof(string), "m")]
+    [TestCase("Overlay + null", typeof(string), "Overlay: l")]
+    [TestCase("Appeal == null", typeof(string), "a == null")]
+    [TestCase("Verdict == null", typeof(string), "v == null")]
+    [TestCase("null != Verdict", typeof(string), "null != v")]
+    [TestCase("Handler == null", typeof(bool), false)]
+    [TestCase("Multicast != null", typeof(bool), true)]
+    public void Evaluate_NullLiteralOppositeClass_SelectsOperatorOfCSharp(string expression, Type type, object? expected) =>
+        AssertResult(new ClassOperatorContext(), expression, type, expected);
+
+    // C# rejects these expressions as well: Title declares no '-' operator, and neither conversion of the null literal
+    // to the parameters of the '+' operators of Banner is better.
+    [TestCase("Title - null", "Operator '-' cannot be applied to operands of type 'Ramstack.Parsing.ExpressionParserTest+Title' and 'System.Object'.")]
+    [TestCase("Banner + null", "Ambiguous match found")]
+    public void Parse_NullLiteralOppositeClassWithoutOperatorInCSharp_ReturnsError(string expression, string expected)
+    {
+        var parameter = Expression.Parameter(typeof(ClassOperatorContext), "c");
+        var result = ExpressionParser.Parse(expression, new ContextAwareBinder(parameter));
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ErrorMessage, Does.StartWith(expected));
+    }
 
     [TestCase("-NullableInt", typeof(int?), -5)]
     [TestCase("-NullInt", typeof(int?), null)]
@@ -2712,6 +2791,73 @@ public class ExpressionParserTest
 
         public static Memo operator +(Memo memo, object? suffix) =>
             new(memo.Text + suffix);
+    }
+
+    public class ClassOperatorContext
+    {
+        public string Name { get; } = "n";
+        public object Obj { get; } = "o";
+        public IComparable Comparable { get; } = "c";
+        public Title Title { get; } = new("t");
+        public Subtitle Subtitle { get; } = new("s");
+        public Greeting Greeting { get; } = new("g");
+        public Holder<string?> Holder { get; } = new("h");
+        public Note Note { get; } = new("o");
+        public Memo Memo { get; } = new("m");
+        public Overlay Overlay { get; } = new("l");
+        public Verdict Verdict { get; } = new("v");
+        public Appeal Appeal { get; } = new("a");
+        public Banner Banner { get; } = new();
+        public Version Release { get; } = new(1, 0);
+        public Delegate Callback { get; } = () => { };
+        public Action Handler { get; } = () => { };
+        public MulticastDelegate Multicast { get; } = () => { };
+    }
+
+    public class Layer(string text)
+    {
+        public string Text { get; } = text;
+
+        public static string operator +(Layer layer, string? suffix) =>
+            $"Layer: {layer.Text}{suffix}";
+    }
+
+    // Together with the operator of Layer, the operator of Overlay would be ambiguous for the null literal:
+    // Overlay is a better conversion target than Layer, but object is worse than string.
+    public sealed class Overlay(string text) : Layer(text)
+    {
+        public static string operator +(Overlay overlay, object? suffix) =>
+            $"Overlay: {overlay.Text}{suffix}";
+    }
+
+    // The equality operators return a description of the comparison rather than bool, so their result shows
+    // whether they are applied.
+    public class Verdict(string text)
+    {
+        public string Text { get; } = text;
+
+        public static string operator ==(Verdict? x, Verdict? y) =>
+            $"{x?.Text ?? "null"} == {y?.Text ?? "null"}";
+
+        public static string operator !=(Verdict? x, Verdict? y) =>
+            $"{x?.Text ?? "null"} != {y?.Text ?? "null"}";
+
+        public override bool Equals(object? obj) =>
+            ReferenceEquals(this, obj);
+
+        public override int GetHashCode() =>
+            Text.GetHashCode(StringComparison.Ordinal);
+    }
+
+    public sealed class Appeal(string text) : Verdict(text);
+
+    public sealed class Banner
+    {
+        public static Banner operator +(Banner x, string? y) =>
+            x;
+
+        public static Banner operator +(Banner x, Title? y) =>
+            x;
     }
 
     public class ArrayContext
