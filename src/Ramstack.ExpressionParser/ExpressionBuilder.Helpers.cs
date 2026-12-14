@@ -445,8 +445,8 @@ partial class ExpressionBuilder
     }
 
     /// <summary>
-    /// Converts the null literal opposite an operand of a value type to the parameter type of the operator
-    /// that C# selects for it, usually the nullable form of a value type in the lifted form of the operator.
+    /// Converts the null literal to the parameter type of the operator that C# selects for it and the other operand,
+    /// usually the nullable form of a value type in the lifted form of the operator.
     /// For a user-defined operator, the other operand is converted to its parameter type as well.
     /// </summary>
     /// <param name="expr">The binary expression.</param>
@@ -468,8 +468,8 @@ partial class ExpressionBuilder
     }
 
     /// <summary>
-    /// Converts the null literal opposite an operand of a value type to the parameter type of the operator
-    /// that C# selects for it, and for a user-defined operator, the other operand as well.
+    /// Converts the null literal to the parameter type of the operator that C# selects for it and the other operand,
+    /// and for a user-defined operator, the other operand as well.
     /// </summary>
     /// <param name="op">The <see cref="Identifier" /> representing the operator.</param>
     /// <param name="operand">The expression of the other operand.</param>
@@ -482,11 +482,6 @@ partial class ExpressionBuilder
     private static MethodInfo? ApplyNullLiteralConversion(Identifier op, ref Expression operand, ref Expression literal, bool isNullOnRight)
     {
         var operandType = operand.Type;
-
-        // Reflection reports void as a value type, but it has no nullable form, and an operator cannot be applied
-        // to it, so the literal is left unchanged.
-        if (!operandType.IsValueType || operandType == typeof(void))
-            return null;
 
         // These operators have no lifted forms. The literal takes the type of the other operand only if that type
         // is nullable, and the conversion to bool then rejects the literal.
@@ -505,6 +500,17 @@ partial class ExpressionBuilder
         if (TypeUtils.IsNumeric(type) || type == typeof(bool) || type.IsEnum)
         {
             literal = Expression.Constant(null, GetPredefinedOperatorNullLiteralType(op, type));
+            return null;
+        }
+
+        // C# applies the predefined equality operators of a delegate type rather than the operators declared
+        // in MulticastDelegate and Delegate, and the literal takes the delegate type. For an operand of type
+        // MulticastDelegate, the C# compiler ignores its operators as well and compares references.
+        if (typeof(MulticastDelegate).IsAssignableFrom(operandType))
+        {
+            if (op.Name is "==" or "!=" && operandType != typeof(MulticastDelegate))
+                literal = Expression.Constant(null, operandType);
+
             return null;
         }
 
@@ -544,10 +550,9 @@ partial class ExpressionBuilder
     }
 
     /// <summary>
-    /// Converts the operand of a struct type to the parameter type of the user-defined operator
-    /// selected for it and the null literal.
+    /// Converts the operand to the parameter type of the user-defined operator selected for it and the null literal.
     /// </summary>
-    /// <param name="operand">The expression of the operand, of a struct type or its nullable form.</param>
+    /// <param name="operand">The expression of the operand.</param>
     /// <param name="type">The parameter type, to which the operand converts implicitly.</param>
     /// <returns>
     /// The converted operand, or <see langword="null" /> if the conversion is not supported.
@@ -555,6 +560,10 @@ partial class ExpressionBuilder
     private static Expression? ConvertOperand(Expression operand, Type type)
     {
         if (operand.Type == type)
+            return operand;
+
+        // As in C#, an implicit reference conversion of a class operand is not represented in the tree.
+        if (operand.Type.IsClass && type.IsAssignableFrom(operand.Type))
             return operand;
 
         // A value of a struct type converts to its nullable form, and it is boxed for a reference type.
@@ -630,13 +639,14 @@ partial class ExpressionBuilder
     }
 
     /// <summary>
-    /// Selects the user-defined operator that C# applies to an operand of a struct type and the null literal.
+    /// Selects the user-defined operator that C# applies to an operand and the null literal.
     /// </summary>
     /// <param name="op">The <see cref="Identifier" /> representing the operator.</param>
-    /// <param name="operandType">The type of the other operand, a struct type or its nullable form.</param>
+    /// <param name="operandType">The type of the other operand.</param>
     /// <param name="isNullOnRight"><see langword="true" /> if the null literal is the right operand.</param>
     /// <returns>
-    /// The selected operator, or <see langword="null" /> if the struct type declares no applicable operator.
+    /// The selected operator, or <see langword="null" /> if neither the type of the operand nor its base classes
+    /// declare an applicable operator.
     /// </returns>
     private static OperatorCandidate? SelectUserDefinedOperator(Identifier op, Type operandType, bool isNullOnRight)
     {
@@ -648,6 +658,9 @@ partial class ExpressionBuilder
         // * For all operator «op» declarations in T₀ and all lifted forms of such operators, if at least one operator
         //   is applicable with respect to the argument list A, then the set of candidate operators consists of all
         //   such applicable operators in T₀.
+        // * Otherwise, if T₀ is object, the set of candidate operators is empty.
+        // * Otherwise, the set of candidate operators provided by T₀ is the set of candidate operators provided by
+        //   the direct base class of T₀, or the effective base class of T₀ if T₀ is a type parameter.
         //
         // 12.4.8 Lifted operators
         // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/expressions#1248-lifted-operators
@@ -660,30 +673,49 @@ partial class ExpressionBuilder
         // are both non-nullable value types and if the result type is bool.
         //
 
-        // The null literal has no type, so only the struct S provides candidate operators. An operator applies
-        // in its normal form if the struct operand converts implicitly to its parameter, and the null literal
-        // converts to the other parameter: a reference type, a nullable value type, or a struct with
-        // a user-defined implicit conversion from such a type. It applies in its lifted form if both parameters
-        // are non-nullable value types, and the struct operand converts to the nullable form of its parameter.
+        // The null literal has no type, so only the type of the operand and its base classes provide candidate
+        // operators. An operator applies in its normal form if the operand converts implicitly to its parameter,
+        // and the null literal converts to the other parameter: a reference type, a nullable value type, or
+        // a struct with a user-defined implicit conversion from such a type. It applies in its lifted form if both
+        // parameters are non-nullable value types, and the operand converts to the nullable form of its parameter.
         // A ref struct cannot be the underlying type of a nullable type, so an operator with an operand or result
         // of such a type has no lifted form.
         var name = GetOperatorMethodName(op.Name);
         if (name is null)
             return null;
 
-        var type = operandType.GetNonNullableType();
         var isComparison = op.Name is "<" or ">" or "<=" or ">=" or "==" or "!=";
 
         var candidates = new List<OperatorCandidate>();
 
-        foreach (var method in type.GetMethods(BindingFlags.Public | BindingFlags.Static))
-        {
-            if (method.Name != name)
-                continue;
+        // The base types of a struct, ValueType and object, declare no operators.
+        for (var type = operandType.GetNonNullableType(); type is not null && candidates.Count == 0; type = type.BaseType)
+            foreach (var method in type.GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly))
+                if (method.Name == name)
+                    AddCandidates(method);
 
+        if (candidates.Count == 0)
+            return null;
+
+        // As in the C# compiler, the operator cannot be applied if every candidate is worse than another one,
+        // and the choice is ambiguous if several candidates remain.
+        var operators = SelectBestOperators(candidates, operandType);
+        if (operators.Count == 0)
+        {
+            var (left, right) = isNullOnRight ? (operandType, typeof(object)) : (typeof(object), operandType);
+            Error.NonApplicableBinaryOperator(op, left, right);
+        }
+
+        if (operators.Count > 1)
+            Error.AmbiguousMatch(operators.Select(c => c.Method));
+
+        return operators[0];
+
+        void AddCandidates(MethodInfo method)
+        {
             var parameters = method.GetParameters();
             if (parameters.Length != 2)
-                continue;
+                return;
 
             var operandParameterType = parameters[isNullOnRight ? 0 : 1].ParameterType;
             var literalParameterType = parameters[isNullOnRight ? 1 : 0].ParameterType;
@@ -691,7 +723,7 @@ partial class ExpressionBuilder
             // Parameters passed by reference, as with the 'in' modifier, are not supported.
             if (operandParameterType.IsByRef || operandParameterType.IsPointer
                 || literalParameterType.IsByRef || literalParameterType.IsPointer)
-                continue;
+                return;
 
             var isOperandApplicable = TypeUtils.HasImplicitConversion(operandType, operandParameterType);
 
@@ -700,12 +732,12 @@ partial class ExpressionBuilder
                 if (isOperandApplicable)
                     candidates.Add(new(method, operandParameterType, literalParameterType, IsLifted: false));
 
-                continue;
+                return;
             }
 
             // An expression tree cannot contain a value of a ref struct type, and C# rejects such expressions as well.
             if (literalParameterType.IsByRefLike)
-                continue;
+                return;
 
             // The null literal converts to a non-nullable value type only through a user-defined implicit conversion.
             if (isOperandApplicable && TypeUtils.FindNullLiteralConversionOperators(literalParameterType).Count != 0)
@@ -729,23 +761,6 @@ partial class ExpressionBuilder
                 }
             }
         }
-
-        if (candidates.Count == 0)
-            return null;
-
-        // As in the C# compiler, the operator cannot be applied if every candidate is worse than another one,
-        // and the choice is ambiguous if several candidates remain.
-        var operators = SelectBestOperators(candidates, operandType);
-        if (operators.Count == 0)
-        {
-            var (left, right) = isNullOnRight ? (operandType, typeof(object)) : (typeof(object), operandType);
-            Error.NonApplicableBinaryOperator(op, left, right);
-        }
-
-        if (operators.Count > 1)
-            Error.AmbiguousMatch(operators.Select(c => c.Method));
-
-        return operators[0];
 
         // Shift operators are omitted, since only the predefined shift operators are supported.
         static string? GetOperatorMethodName(string op)
@@ -772,11 +787,11 @@ partial class ExpressionBuilder
     }
 
     /// <summary>
-    /// Selects the user-defined operators applicable to an operand of a struct type and the null literal
+    /// Selects the user-defined operators applicable to an operand and the null literal
     /// that no other candidate is better than.
     /// </summary>
     /// <param name="candidates">The applicable operators.</param>
-    /// <param name="operandType">The type of the struct operand.</param>
+    /// <param name="operandType">The type of the operand.</param>
     /// <returns>
     /// The best operator, several operators if the choice is ambiguous, or none if every candidate
     /// is worse than another one.
