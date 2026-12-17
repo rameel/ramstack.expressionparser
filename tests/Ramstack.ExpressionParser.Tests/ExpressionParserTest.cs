@@ -377,6 +377,27 @@ public class ExpressionParserTest
         }
     }
 
+    private static IEnumerable<TestCaseData> InParameterSource
+    {
+        get
+        {
+            // As in C#, an argument for an 'in' parameter is passed without a modifier and converts to the type
+            // of the parameter as an argument for a value parameter does.
+            yield return Case("Describe(Ticket)", c => InParameterContext.Describe(c.Ticket));
+            yield return Case("Widen(Count)", c => InParameterContext.Widen(c.Count));
+            yield return Case("Widen(Small)", c => InParameterContext.Widen(c.Small));
+            yield return Case("Wrap(Count)", c => InParameterContext.Wrap(c.Count));
+            yield return Case("Box(Name)", c => InParameterContext.Box(c.Name));
+            yield return Case("Box(Count)", c => InParameterContext.Box(c.Count));
+            yield return Case("Pick(Count)", c => InParameterContext.Pick(c.Count));
+            yield return Case("Indexer[Small]", c => c.Indexer[c.Small]);
+            yield return Case("Ticket + Name", c => c.Ticket + c.Name);
+
+            static TestCaseData Case<T>(string expression, Expression<Func<InParameterContext, T>> expected) =>
+                new TestCaseData(expression, expected).SetArgDisplayNames(expression);
+        }
+    }
+
     private static IEnumerable<TestCaseData> NullCoalescingOnReferenceTypeSource
     {
         get
@@ -1343,6 +1364,65 @@ public class ExpressionParserTest
 
         Assert.That(result.Success, Is.False);
         Assert.That(result.ErrorMessage, Is.EqualTo(expected));
+    }
+
+    [TestCaseSource(nameof(InParameterSource))]
+    public void Parse_InParameter_BuildsTreeOfCSharp(string expression, LambdaExpression expected)
+    {
+        var result = ExpressionParser.Parse(expression, new ContextAwareBinder(expected.Parameters[0]));
+
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(result.Value!.ToString(), Is.EqualTo(expected.Body.ToString()));
+        Assert.That(DescribeNodes(result.Value), Is.EqualTo(DescribeNodes(expected.Body)));
+    }
+
+    // As in C#, an argument for an 'in' or 'ref readonly' parameter is passed without a modifier,
+    // and an omitted optional 'in' parameter gets its default value.
+    [TestCase("Describe(Ticket)", typeof(string), "t")]
+    [TestCase("Widen(5)", typeof(long), 5L)]
+    [TestCase("Wrap(Count)", typeof(int?), 7)]
+    [TestCase("Box(Count)", typeof(object), 7)]
+    [TestCase("WithDefault()", typeof(int), 42)]
+    [TestCase("WithDefault(1)", typeof(int), 1)]
+    [TestCase("Quote(Ticket)", typeof(string), "'t'")]
+    [TestCase("Pick(Count)", typeof(string), "in int")]
+    [TestCase("PickByValue(Count)", typeof(string), "int")]
+    [TestCase("Indexer[Count]", typeof(int), 70)]
+    [TestCase("Doubler(Small)", typeof(int), 4)]
+    [TestCase("Fallback(null)", typeof(int), -1)]
+    [TestCase("(Ticket + Name).Code", typeof(string), "tn")]
+    public void Evaluate_InParameter_PassesArgument(string expression, Type type, object? expected) =>
+        AssertResult(new InParameterContext(), expression, type, expected);
+
+    // As in C#, a method with a ref or out parameter is not applicable, since the argument has no modifier.
+    [TestCase("Bump(Count)", "long")]
+    [TestCase("Clear(Count)", "long")]
+    public void Evaluate_OverloadWithRefOrOutParameter_SelectsOtherOverload(string expression, string expected) =>
+        AssertResult(new InParameterContext(), expression, typeof(string), expected);
+
+    // C# rejects these calls as well, since a ref or out parameter requires the modifier on the argument.
+    // Without an applicable method, the binder reports an ambiguous match.
+    [TestCase("OnlyRef(Count)", "OnlyRef(Int32 ByRef)")]
+    [TestCase("OnlyOut(Count)", "OnlyOut(Int32 ByRef)")]
+    public void Parse_RefOrOutParameter_ReturnsError(string expression, string method)
+    {
+        var parameter = Expression.Parameter(typeof(InParameterContext), "c");
+        var result = ExpressionParser.Parse(expression, new ContextAwareBinder(parameter));
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ErrorMessage, Does.StartWith("Ambiguous match found").And.Contain(method));
+    }
+
+    // C# rejects these invocations as well, since a ref or out parameter requires the modifier on the argument.
+    [TestCase("Increment(Count)", typeof(RefFunc))]
+    [TestCase("Reset(Count)", typeof(OutFunc))]
+    public void Parse_DelegateWithRefOrOutParameter_ReturnsError(string expression, Type type)
+    {
+        var parameter = Expression.Parameter(typeof(InParameterContext), "c");
+        var result = ExpressionParser.Parse(expression, new ContextAwareBinder(parameter));
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ErrorMessage, Is.EqualTo($"Delegate '{type}' has some invalid arguments."));
     }
 
     [TestCase("-NullableInt", typeof(int?), -5)]
@@ -2968,6 +3048,61 @@ public class ExpressionParserTest
 
         private static string Create() => "s";
     }
+
+    public class InParameterContext
+    {
+        public Ticket Ticket { get; } = new("t");
+        public int Count { get; } = 7;
+        public short Small { get; } = 2;
+        public string Name { get; } = "n";
+        public InIndexer Indexer { get; } = new();
+        public InFunc Doubler { get; } = (in int value) => value * 2;
+        public InNullableFunc Fallback { get; } = (in int? value) => value ?? -1;
+        public RefFunc Increment { get; } = (ref int value) => ++value;
+        public OutFunc Reset { get; } = (out int value) => value = 0;
+
+        public static string Describe(in Ticket ticket) => ticket.Code;
+        public static long Widen(in long value) => value;
+        public static int? Wrap(in int? value) => value;
+        public static object Box(in object value) => value;
+        public static int WithDefault(in int value = 42) => value;
+        public static string Quote(ref readonly Ticket ticket) => $"'{ticket.Code}'";
+
+        // As in C#, the better conversion selects 'in int' over 'long', and a value parameter is better
+        // than an 'in' parameter of the same type.
+        public static string Pick(in int value) => "in int";
+        public static string Pick(long value) => "long";
+        public static string PickByValue(in int value) => "in int";
+        public static string PickByValue(int value) => "int";
+
+        public static string Bump(ref int value) => "ref int";
+        public static string Bump(long value) => "long";
+        public static int Clear(out int value) => value = 0;
+        public static string Clear(long value) => "long";
+        public static int OnlyRef(ref int value) => value;
+        public static int OnlyOut(out int value) => value = 0;
+    }
+
+    public readonly struct Ticket(string code)
+    {
+        public string Code { get; } = code;
+
+        public static Ticket operator +(in Ticket x, string y) =>
+            new(x.Code + y);
+    }
+
+    public class InIndexer
+    {
+        public int this[in int index] => index * 10;
+    }
+
+    public delegate int InFunc(in int value);
+
+    public delegate int InNullableFunc(in int? value);
+
+    public delegate int RefFunc(ref int value);
+
+    public delegate int OutFunc(out int value);
 
     public class ArrayContext
     {

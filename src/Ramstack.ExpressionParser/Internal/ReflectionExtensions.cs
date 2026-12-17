@@ -3,7 +3,7 @@ using System.Reflection;
 namespace Ramstack.Parsing.Internal;
 
 /// <summary>
-/// Provides extension methods for the <see cref="Type" /> and <see cref="MemberInfo" /> classes.
+/// Provides extension methods for the <see cref="Type" />, <see cref="MemberInfo" />, and <see cref="ParameterInfo" /> classes.
 /// </summary>
 internal static class ReflectionExtensions
 {
@@ -37,6 +37,43 @@ internal static class ReflectionExtensions
     /// </returns>
     public static Type MakeNullableType(this Type type) =>
         typeof(Nullable<>).MakeGenericType(type);
+
+    /// <summary>
+    /// Returns the type referred to by the specified by-reference type, or the type itself for any other type.
+    /// </summary>
+    /// <param name="type">The <see cref="Type" /> to evaluate.</param>
+    /// <returns>
+    /// The type referred to by <paramref name="type" /> if it is a by-reference type, such as the type of an
+    /// <see langword="in" /> parameter; otherwise, <paramref name="type" />.
+    /// </returns>
+    public static Type GetNonRefType(this Type type) =>
+        type.IsByRef ? type.GetElementType()! : type;
+
+    /// <summary>
+    /// Determines whether the specified parameter is declared with the <see langword="ref" /> or
+    /// <see langword="out" /> modifier.
+    /// </summary>
+    /// <param name="parameter">The parameter to evaluate.</param>
+    /// <returns>
+    /// <see langword="true" /> if the parameter is a <see langword="ref" /> or <see langword="out" /> parameter;
+    /// <see langword="false" /> if it is a value, <see langword="in" />, or <c>ref readonly</c> parameter.
+    /// </returns>
+    public static bool IsRefOrOut(this ParameterInfo parameter)
+    {
+        if (!parameter.ParameterType.IsByRef)
+            return false;
+
+        // The compiler marks an 'in' parameter with IsReadOnlyAttribute and a 'ref readonly' parameter with
+        // RequiresLocationAttribute. If the target framework lacks such an attribute, the compiler declares it
+        // in the assembly being compiled, so the attributes are matched by name.
+        foreach (var attribute in parameter.CustomAttributes)
+            if (attribute.AttributeType.FullName
+                is "System.Runtime.CompilerServices.IsReadOnlyAttribute"
+                or "System.Runtime.CompilerServices.RequiresLocationAttribute")
+                return false;
+
+        return true;
+    }
 
     /// <summary>
     /// Determines whether the specified type is declared as static.
