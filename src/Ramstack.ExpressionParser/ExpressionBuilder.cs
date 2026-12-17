@@ -22,6 +22,30 @@ public partial class ExpressionBuilder(Binder binder) : ExprVisitor<Expression>
         .ToArray();
 
     /// <summary>
+    /// The method that implements the <c>==</c> operator of delegate types.
+    /// </summary>
+    private static readonly MethodInfo s_delegateEquality = typeof(Delegate)
+        .GetMethod("op_Equality", [typeof(Delegate), typeof(Delegate)])!;
+
+    /// <summary>
+    /// The method that implements the <c>!=</c> operator of delegate types.
+    /// </summary>
+    private static readonly MethodInfo s_delegateInequality = typeof(Delegate)
+        .GetMethod("op_Inequality", [typeof(Delegate), typeof(Delegate)])!;
+
+    /// <summary>
+    /// The method that implements the <c>+</c> operator of delegate types.
+    /// </summary>
+    private static readonly MethodInfo s_delegateCombine = typeof(Delegate)
+        .GetMethod(nameof(Delegate.Combine), [typeof(Delegate), typeof(Delegate)])!;
+
+    /// <summary>
+    /// The method that implements the <c>-</c> operator of delegate types.
+    /// </summary>
+    private static readonly MethodInfo s_delegateRemove = typeof(Delegate)
+        .GetMethod(nameof(Delegate.Remove), [typeof(Delegate), typeof(Delegate)])!;
+
+    /// <summary>
     /// Gets the binder that resolves the types, members, and methods referenced in the expression.
     /// </summary>
     public Binder Binder { get; } = binder;
