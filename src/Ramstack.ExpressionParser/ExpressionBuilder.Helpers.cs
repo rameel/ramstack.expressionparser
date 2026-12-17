@@ -503,12 +503,12 @@ partial class ExpressionBuilder
             return null;
         }
 
-        // C# applies the predefined equality operators of a delegate type rather than the operators declared
+        // C# applies the predefined operators of a delegate type rather than the operators declared
         // in MulticastDelegate and Delegate, and the literal takes the delegate type. For an operand of type
         // MulticastDelegate, the C# compiler ignores its operators as well and compares references.
         if (typeof(MulticastDelegate).IsAssignableFrom(operandType))
         {
-            if (op.Name is "==" or "!=" && operandType != typeof(MulticastDelegate))
+            if (op.Name is "==" or "!=" or "+" or "-" && operandType != typeof(MulticastDelegate))
                 literal = Expression.Constant(null, operandType);
 
             return null;
@@ -1214,6 +1214,9 @@ partial class ExpressionBuilder
         if (op.Name is ">>" or ">>>" or "<<")
             return ApplyShiftOperator(op, apply, lhs, rhs);
 
+        if (op.Name is "==" or "!=" or "+" or "-" && GetDelegateOperatorType(lhs.Type, rhs.Type) is { } delegateType)
+            return ApplyDelegateOperator(op, delegateType, lhs, rhs);
+
         //
         // 12.4.8 Lifted operators
         // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/expressions#1248-lifted-operators
@@ -1350,6 +1353,86 @@ partial class ExpressionBuilder
         }
 
         return apply(lhs, rhs);
+    }
+
+    /// <summary>
+    /// Returns the delegate type whose predefined operators apply to operands of the specified types.
+    /// </summary>
+    /// <param name="lhsType">The type of the left operand.</param>
+    /// <param name="rhsType">The type of the right operand.</param>
+    /// <returns>
+    /// The delegate type, or <see langword="null" /> if either operand is not of a delegate type or neither type
+    /// converts to the other.
+    /// </returns>
+    private static Type? GetDelegateOperatorType(Type lhsType, Type rhsType)
+    {
+        // Delegate and MulticastDelegate are not delegate types. Their equality operators are user-defined,
+        // and Expression selects them by the types of the operands, as C# does.
+        if (!lhsType.IsSubclassOf(typeof(MulticastDelegate)) || !rhsType.IsSubclassOf(typeof(MulticastDelegate)))
+            return null;
+
+        // A delegate type converts to another delegate type only by variance, as Func<string> converts
+        // to Func<object>. The C# compiler accepts such operands for the equality operators as well,
+        // although 12.15.9 requires an identity conversion between their types.
+        if (lhsType.IsAssignableFrom(rhsType))
+            return lhsType;
+
+        if (rhsType.IsAssignableFrom(lhsType))
+            return rhsType;
+
+        return null;
+    }
+
+    /// <summary>
+    /// Applies the predefined operator of the specified delegate type.
+    /// </summary>
+    /// <param name="op">The <see cref="Identifier" /> representing the operator: <c>==</c>, <c>!=</c>, <c>+</c>, or <c>-</c>.</param>
+    /// <param name="type">The delegate type whose operator applies.</param>
+    /// <param name="lhs">The expression of the left operand.</param>
+    /// <param name="rhs">The expression of the right operand.</param>
+    /// <returns>
+    /// The expression that applies the operator.
+    /// </returns>
+    private static Expression ApplyDelegateOperator(Identifier op, Type type, Expression lhs, Expression rhs)
+    {
+        //
+        // 12.13.5 Addition operator, 12.13.6 Subtraction operator, and 12.15.9 Delegate equality operators
+        // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/expressions#12135-addition-operator
+        //
+        // Every delegate type implicitly provides the following predefined operators, where D is the delegate type:
+        //
+        //   D operator +(D x, D y);
+        //   D operator -(D x, D y);
+        //
+        // The predefined delegate equality operators are:
+        //
+        //   bool operator ==(System.Delegate x, System.Delegate y);
+        //   bool operator !=(System.Delegate x, System.Delegate y);
+        //
+
+        // As in C#, the operators are applied through the methods of Delegate, and the result of combination
+        // and removal is converted to D.
+        switch (op.Name)
+        {
+            case "==" or "!=":
+                // C# compares a delegate with the null literal by reference, which gives the same result.
+                // Only the null literal, which has the delegate type here, is an operand that is a null constant.
+                var method = lhs is not ConstantExpression { Value: null } && rhs is not ConstantExpression { Value: null }
+                    ? op.Name == "==" ? s_delegateEquality : s_delegateInequality
+                    : null;
+
+                var nodeType = op.Name == "==" ? ExpressionType.Equal : ExpressionType.NotEqual;
+                return Expression.MakeBinary(nodeType, lhs, rhs, liftToNull: false, method);
+
+            case "+":
+                return Expression.Convert(Expression.Add(lhs, rhs, s_delegateCombine), type);
+
+            case "-":
+                return Expression.Convert(Expression.Subtract(lhs, rhs, s_delegateRemove), type);
+
+            default:
+                throw new NotSupportedException($"Operator '{op.Name}' is not supported.");
+        }
     }
 
     /// <summary>

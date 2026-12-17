@@ -349,6 +349,34 @@ public class ExpressionParserTest
         }
     }
 
+    private static IEnumerable<TestCaseData> DelegateOperatorSource
+    {
+        get
+        {
+            // C# applies the equality operators of Delegate and builds combination and removal with Delegate.Combine
+            // and Delegate.Remove, whose result is converted to the delegate type.
+            yield return Case("First == Second", c => c.First == c.Second);
+            yield return Case("First != Other", c => c.First != c.Other);
+            yield return Case("First + Second", c => c.First + c.Second);
+            yield return Case("First - Other", c => c.First - c.Other);
+            yield return Case("First + Other - First", c => c.First + c.Other - c.First);
+
+            // The null literal takes the delegate type. C# compares a delegate with the null literal by reference.
+            yield return Case("First + null", c => c.First + null);
+            yield return Case("null - First", c => null - c.First);
+            yield return Case("First == null", c => c.First == null);
+            yield return Case("null != First", c => null != c.First);
+
+            // An operand that converts to the delegate type of the other operand by variance is passed as is.
+            yield return Case("ObjectFactory == StringFactory", c => c.ObjectFactory == c.StringFactory);
+            yield return Case("StringFactory + ObjectFactory", c => c.StringFactory + c.ObjectFactory);
+            yield return Case("ObjectFactory - StringFactory", c => c.ObjectFactory - c.StringFactory);
+
+            static TestCaseData Case<T>(string expression, Expression<Func<DelegateOperatorContext, T>> expected) =>
+                new TestCaseData(expression, expected).SetArgDisplayNames(expression);
+        }
+    }
+
     private static IEnumerable<TestCaseData> NullCoalescingOnReferenceTypeSource
     {
         get
@@ -1252,6 +1280,69 @@ public class ExpressionParserTest
 
         Assert.That(result.Success, Is.False);
         Assert.That(result.ErrorMessage, Does.StartWith(expected));
+    }
+
+    [TestCaseSource(nameof(DelegateOperatorSource))]
+    public void Parse_DelegateOperator_BuildsTreeOfCSharp(string expression, LambdaExpression expected)
+    {
+        var result = ExpressionParser.Parse(expression, new ContextAwareBinder(expected.Parameters[0]));
+
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(result.Value!.ToString(), Is.EqualTo(expected.Body.ToString()));
+
+        // The string form of the tree shows neither the operator method nor the type of the null literal.
+        Assert.That(DescribeNodes(result.Value), Is.EqualTo(DescribeNodes(expected.Body)));
+    }
+
+    // Delegates are equal if they have the same run-time type and invocation list, even if they are different instances.
+    [TestCase("First == Second", true)]
+    [TestCase("First != Second", false)]
+    [TestCase("First == Other", false)]
+    [TestCase("First != Other", true)]
+    [TestCase("ObjectFactory == StringFactory", true)]
+    [TestCase("Missing == Missing", true)]
+    [TestCase("First == Missing", false)]
+    public void Evaluate_DelegateEquality_ComparesInvocationLists(string expression, bool expected) =>
+        AssertResult(new DelegateOperatorContext(), expression, typeof(bool), expected);
+
+    // The expected value lists the methods in the invocation list of the result, or is null if the result is null.
+    [TestCase("First + Other", "Tick, Tock")]
+    [TestCase("First + Second - First", "Tick")]
+    [TestCase("First + Other - First", "Tock")]
+    [TestCase("First - Second", null)]
+    [TestCase("First + null", "Tick")]
+    [TestCase("null + First", "Tick")]
+    [TestCase("Missing + First", "Tick")]
+    [TestCase("First - null", "Tick")]
+    [TestCase("null - First", null)]
+    [TestCase("StringFactory + ObjectFactory", "Create, Create")]
+    public void Evaluate_DelegateCombinationOrRemoval_ReturnsDelegateOfCSharp(string expression, string? expected)
+    {
+        var parameter = Expression.Parameter(typeof(DelegateOperatorContext), "c");
+        var result = ExpressionParser.Parse(expression, new ContextAwareBinder(parameter));
+
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+
+        var value = Expression.Lambda<Func<DelegateOperatorContext, Delegate?>>(result.Value!, parameter).Compile()(new DelegateOperatorContext());
+        var methods = value?.GetInvocationList().Select(d => d.Method.Name);
+
+        Assert.That(methods is null ? null : string.Join(", ", methods), Is.EqualTo(expected));
+    }
+
+    // C# rejects these expressions as well: neither delegate type converts to the other, Delegate and MulticastDelegate
+    // are not delegate types, so they have no '+' and '-' operators, and delegates have no relational operators.
+    [TestCase("First == StringFactory", "Operator '==' cannot be applied to operands of type 'System.Action' and 'System.Func`1[System.String]'.")]
+    [TestCase("First + StringFactory", "Operator '+' cannot be applied to operands of type 'System.Action' and 'System.Func`1[System.String]'.")]
+    [TestCase("Untyped + First", "Operator '+' cannot be applied to operands of type 'System.Delegate' and 'System.Action'.")]
+    [TestCase("Multicast - Multicast", "Operator '-' cannot be applied to operands of type 'System.MulticastDelegate' and 'System.MulticastDelegate'.")]
+    [TestCase("First < Second", "Operator '<' cannot be applied to operands of type 'System.Action' and 'System.Action'.")]
+    public void Parse_DelegateOperatorWithoutOperatorInCSharp_ReturnsError(string expression, string expected)
+    {
+        var parameter = Expression.Parameter(typeof(DelegateOperatorContext), "c");
+        var result = ExpressionParser.Parse(expression, new ContextAwareBinder(parameter));
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ErrorMessage, Is.EqualTo(expected));
     }
 
     [TestCase("-NullableInt", typeof(int?), -5)]
@@ -2858,6 +2949,24 @@ public class ExpressionParserTest
 
         public static Banner operator +(Banner x, Title? y) =>
             x;
+    }
+
+    public class DelegateOperatorContext
+    {
+        public Action First { get; } = new(Tick);
+        public Action Second { get; } = new(Tick);
+        public Action Other { get; } = new(Tock);
+        public Action? Missing { get; }
+        public Func<object> ObjectFactory { get; } = new Func<string>(Create);
+        public Func<string> StringFactory { get; } = new(Create);
+        public Delegate Untyped { get; } = new Action(Tick);
+        public MulticastDelegate Multicast { get; } = new Action(Tick);
+
+        private static void Tick() { }
+
+        private static void Tock() { }
+
+        private static string Create() => "s";
     }
 
     public class ArrayContext
