@@ -158,7 +158,7 @@ internal static class TypeUtils
             if (mi.Name != "op_Implicit" || mi.ReturnType != target)
                 continue;
 
-            if (mi.GetParameters()[0].ParameterType == source)
+            if (mi.GetParameters()[0].ParameterType.GetNonRefType() == source)
                 return mi;
         }
 
@@ -271,7 +271,7 @@ internal static class TypeUtils
                 if (method.Name != "op_Implicit" || method.GetParameters() is not [var parameter])
                     continue;
 
-                var operandType = parameter.ParameterType;
+                var operandType = parameter.ParameterType.GetNonRefType();
                 var resultType = method.ReturnType;
 
                 if (HasStandardImplicitConversion(source, operandType)
@@ -332,11 +332,10 @@ internal static class TypeUtils
             if (method.Name != "op_Implicit" || method.ReturnType != type || method.GetParameters() is not [var parameter])
                 continue;
 
-            // Parameters passed by reference, as with the 'in' modifier, are not supported.
-            var source = parameter.ParameterType;
+            var source = parameter.ParameterType.GetNonRefType();
             var acceptsNull = source.IsValueType
                 ? source.IsNullable()
-                : !source.IsInterface && !source.IsByRef && !source.IsPointer;
+                : source is { IsInterface: false, IsPointer: false };
 
             if (acceptsNull)
                 operators.Add(method);
@@ -356,7 +355,7 @@ internal static class TypeUtils
             !operators.Exists(m2 => m1 != m2 && HasStandardImplicitConversion(GetSourceType(m2), GetSourceType(m1))));
 
         static Type GetSourceType(MethodInfo method) =>
-            method.GetParameters()[0].ParameterType;
+            method.GetParameters()[0].ParameterType.GetNonRefType();
     }
 
     /// <summary>
@@ -400,7 +399,7 @@ internal static class TypeUtils
                 if (method.Name != "op_Implicit" || method.GetParameters() is not [var parameter])
                     continue;
 
-                var operandType = parameter.ParameterType;
+                var operandType = parameter.ParameterType.GetNonRefType();
                 var resultType = method.ReturnType;
 
                 // For a target type T?, an operator that converts to T is followed by the conversion to T?, and
@@ -411,6 +410,117 @@ internal static class TypeUtils
                     && (operandType == source || operandType == sourceType && source.IsNullable()))
                     others.Add(method);
             }
+        }
+    }
+
+    /// <summary>
+    /// Finds the user-defined operator with <see langword="in" /> parameters that
+    /// <see cref="System.Linq.Expressions.Expression" /> would apply to operands of the specified types
+    /// if the parameters were passed by value.
+    /// </summary>
+    /// <param name="name">The name of the method that implements the operator, such as <c>op_Addition</c>.</param>
+    /// <param name="types">The types of the operands.</param>
+    /// <returns>
+    /// The operator, or <see langword="null" /> if no operator with <see langword="in" /> parameters applies,
+    /// several of them apply, or an operator with parameters passed by value applies as well.
+    /// </returns>
+    public static MethodInfo? FindInParameterOperator(string name, Type[] types)
+    {
+        // Expression finds an operator by the types of the operands but skips one whose parameters are passed
+        // by reference, as with the 'in' modifier. Such an operator is found here by the same rules: it is declared
+        // in the non-nullable type of an operand, and its parameter types match the types of the operands or,
+        // for the lifted form, their non-nullable types. As in C#, an operator with parameters passed by value
+        // is better than the same operator with 'in' parameters, and Expression finds it by itself.
+        var operators = FindOperators(types);
+        if (operators.Count == 0 && Array.TrueForAll(types, t => t.IsNullable()))
+            operators = FindOperators(Array.ConvertAll(types, t => t.GetNonNullableType()));
+
+        if (operators is [var method] && Array.Exists(method.GetParameters(), p => p.ParameterType.IsByRef))
+            return method;
+
+        return null;
+
+        List<MethodInfo> FindOperators(Type[] operandTypes)
+        {
+            const BindingFlags BindingFlags = BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly;
+
+            var result = new List<MethodInfo>();
+
+            foreach (var type in types.Select(t => t.GetNonNullableType()).Distinct())
+            {
+                foreach (var member in type.GetMember(name, MemberTypes.Method, BindingFlags))
+                {
+                    var mi = (MethodInfo)member;
+                    var parameters = mi.GetParameters();
+
+                    if (parameters.Length == operandTypes.Length
+                        && Array.TrueForAll(parameters, p => IsAssignable(p.ParameterType.GetNonRefType(), operandTypes[p.Position])))
+                        result.Add(mi);
+                }
+
+                if (result.Count != 0)
+                    break;
+            }
+
+            return result;
+        }
+
+        // Expression requires the identity conversion or an implicit reference conversion.
+        static bool IsAssignable(Type parameterType, Type operandType)
+        {
+            if (parameterType == operandType)
+                return true;
+
+            return !parameterType.IsValueType && !operandType.IsValueType && parameterType.IsAssignableFrom(operandType);
+        }
+    }
+
+    /// <summary>
+    /// Finds the user-defined conversion operator with an <see langword="in" /> parameter that
+    /// <see cref="System.Linq.Expressions.Expression" /> would apply to convert a value of the source type
+    /// to the target type if the parameter were passed by value.
+    /// </summary>
+    /// <param name="source">The type to convert from.</param>
+    /// <param name="target">The type to convert to.</param>
+    /// <returns>
+    /// The conversion operator, or <see langword="null" /> if no conversion operator with an <see langword="in" />
+    /// parameter applies, or a conversion operator with a parameter passed by value applies first.
+    /// </returns>
+    public static MethodInfo? FindInParameterConversionOperator(Type source, Type target)
+    {
+        // Expression finds a conversion operator by the source and target types but skips one whose parameter is passed
+        // by reference, as with the 'in' modifier. Such an operator is found here by the same rules: it is declared
+        // in the non-nullable source or target type and converts the source type to the target type or, for the lifted
+        // form, the non-nullable source type to the non-nullable target type or to the target type.
+        var sourceType = source.GetNonNullableType();
+        var targetType = target.GetNonNullableType();
+
+        var method = Find(source, target);
+        if (method is null && (source != sourceType || target != targetType))
+            method = Find(sourceType, targetType) ?? Find(sourceType, target);
+
+        if (method is not null && method.GetParameters()[0].ParameterType.IsByRef)
+            return method;
+
+        return null;
+
+        MethodInfo? Find(Type from, Type to) =>
+            FindDeclared(sourceType, from, to) ?? FindDeclared(targetType, from, to);
+
+        static MethodInfo? FindDeclared(Type declaringType, Type from, Type to)
+        {
+            const BindingFlags BindingFlags = BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly;
+
+            foreach (var method in declaringType.GetMethods(BindingFlags))
+            {
+                if (method.Name is "op_Implicit" or "op_Explicit"
+                    && method.ReturnType == to
+                    && method.GetParameters() is [var parameter]
+                    && parameter.ParameterType.GetNonRefType() == from)
+                    return method;
+            }
+
+            return null;
         }
     }
 

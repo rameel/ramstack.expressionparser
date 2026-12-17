@@ -580,7 +580,7 @@ partial class ExpressionBuilder
         // As in C#, an operator that converts S to T is followed by the conversion to T? for a parameter of type T?,
         // and for an operand of type S?, Expression applies the operator in its lifted form.
         var method = operators[0];
-        if (method.ReturnType != type && method.GetParameters()[0].ParameterType == operand.Type)
+        if (method.ReturnType != type && method.GetParameters()[0].ParameterType.GetNonRefType() == operand.Type)
             return Expression.Convert(Expression.Convert(operand, method.ReturnType, method), type);
 
         return Expression.Convert(operand, type, method);
@@ -606,7 +606,7 @@ partial class ExpressionBuilder
             Error.AmbiguousMatch(operators);
 
         var method = operators[0];
-        var source = method.GetParameters()[0].ParameterType;
+        var source = method.GetParameters()[0].ParameterType.GetNonRefType();
 
         return Expression.Convert(Expression.Constant(null, source), type, method);
     }
@@ -680,7 +680,7 @@ partial class ExpressionBuilder
         // parameters are non-nullable value types, and the operand converts to the nullable form of its parameter.
         // A ref struct cannot be the underlying type of a nullable type, so an operator with an operand or result
         // of such a type has no lifted form.
-        var name = GetOperatorMethodName(op.Name);
+        var name = GetOperatorMethodName(op);
         if (name is null)
             return null;
 
@@ -717,12 +717,12 @@ partial class ExpressionBuilder
             if (parameters.Length != 2)
                 return;
 
-            var operandParameterType = parameters[isNullOnRight ? 0 : 1].ParameterType;
-            var literalParameterType = parameters[isNullOnRight ? 1 : 0].ParameterType;
+            // An 'in' parameter takes a value of the type it refers to.
+            var operandParameterType = parameters[isNullOnRight ? 0 : 1].ParameterType.GetNonRefType();
+            var literalParameterType = parameters[isNullOnRight ? 1 : 0].ParameterType.GetNonRefType();
 
-            // Parameters passed by reference, as with the 'in' modifier, are not supported.
-            if (operandParameterType.IsByRef || operandParameterType.IsPointer
-                || literalParameterType.IsByRef || literalParameterType.IsPointer)
+            // Pointer parameters are not supported.
+            if (operandParameterType.IsPointer || literalParameterType.IsPointer)
                 return;
 
             var isOperandApplicable = TypeUtils.HasImplicitConversion(operandType, operandParameterType);
@@ -761,29 +761,36 @@ partial class ExpressionBuilder
                 }
             }
         }
+    }
 
+    /// <summary>
+    /// Returns the name of the method that implements the specified binary operator in a user-defined type.
+    /// </summary>
+    /// <param name="op">The <see cref="Identifier" /> representing the operator.</param>
+    /// <returns>
+    /// The name of the method, or <see langword="null" /> if the operator has no user-defined implementation.
+    /// </returns>
+    private static string? GetOperatorMethodName(Identifier op)
+    {
         // Shift operators are omitted, since only the predefined shift operators are supported.
-        static string? GetOperatorMethodName(string op)
+        return op.Name switch
         {
-            return op switch
-            {
-                "+" => "op_Addition",
-                "-" => "op_Subtraction",
-                "*" => "op_Multiply",
-                "/" => "op_Division",
-                "%" => "op_Modulus",
-                "&" => "op_BitwiseAnd",
-                "|" => "op_BitwiseOr",
-                "^" => "op_ExclusiveOr",
-                "<" => "op_LessThan",
-                ">" => "op_GreaterThan",
-                "<=" => "op_LessThanOrEqual",
-                ">=" => "op_GreaterThanOrEqual",
-                "==" => "op_Equality",
-                "!=" => "op_Inequality",
-                _ => null
-            };
-        }
+            "+" => "op_Addition",
+            "-" => "op_Subtraction",
+            "*" => "op_Multiply",
+            "/" => "op_Division",
+            "%" => "op_Modulus",
+            "&" => "op_BitwiseAnd",
+            "|" => "op_BitwiseOr",
+            "^" => "op_ExclusiveOr",
+            "<" => "op_LessThan",
+            ">" => "op_GreaterThan",
+            "<=" => "op_LessThanOrEqual",
+            ">=" => "op_GreaterThanOrEqual",
+            "==" => "op_Equality",
+            "!=" => "op_Inequality",
+            _ => null
+        };
     }
 
     /// <summary>
@@ -1215,7 +1222,13 @@ partial class ExpressionBuilder
             if (type.IsAssignableFrom(argument.Type))
                 return argument;
 
-        return Expression.Convert(argument, type);
+        // Expression does not find a user-defined conversion with an 'in' parameter, so such a conversion is passed
+        // explicitly. A standard conversion needs no conversion operator, and the lookup is skipped for it.
+        var method = !TypeUtils.HasStandardImplicitConversion(argument.Type, type)
+            ? TypeUtils.FindInParameterConversionOperator(argument.Type, type)
+            : null;
+
+        return Expression.Convert(argument, type, method);
     }
 
     private static Expression ApplyBinaryExpression(Identifier op, Func<Expression, Expression, Expression> apply, Expression lhs, Expression rhs)
@@ -1317,7 +1330,15 @@ partial class ExpressionBuilder
                 rhs = ConvertOperand(rhs, rhs.Type.GetNonNullableType(), lifted: true);
         }
 
-        var result = apply(lhs, rhs);
+        // Expression does not find a user-defined operator with 'in' parameters, so such an operator
+        // is passed explicitly.
+        var inOperator = GetOperatorMethodName(op) is { } name
+            ? TypeUtils.FindInParameterOperator(name, [lhs.Type, rhs.Type])
+            : null;
+
+        var result = inOperator is not null
+            ? ApplyUserDefinedOperator(op, inOperator, lhs, rhs)
+            : apply(lhs, rhs);
 
         // Expression also lifts a user-defined equality or relational operator whose result type is not bool,
         // while C# lifts such an operator only if its result type is bool.
