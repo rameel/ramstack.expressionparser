@@ -1017,6 +1017,10 @@ partial class ExpressionBuilder
         var parameters = method.GetParameters();
         var hasParamArray = parameters is [.., var last] && last.IsDefined(typeof(ParamArrayAttribute));
 
+        // As in MethodResolver, an argument cannot have the 'ref' or 'out' modifier.
+        if (Array.Exists(parameters, static p => p.IsRefOrOut()))
+            return null;
+
         return ConvertArguments(parameters.Length)
             ?? (hasParamArray ? ConvertArguments(parameters.Length - 1) : null);
 
@@ -1035,7 +1039,7 @@ partial class ExpressionBuilder
 
                 if (i < args.Count)
                 {
-                    if (ConvertDelegateArgument(nodes[i], args[i], parameter.ParameterType) is not { } argument)
+                    if (ConvertDelegateArgument(nodes[i], args[i], parameter.ParameterType.GetNonRefType()) is not { } argument)
                         return null;
 
                     list.Add(argument);
@@ -1081,8 +1085,8 @@ partial class ExpressionBuilder
     /// </returns>
     private static Expression? ConvertDelegateArgument(Expr node, Expression argument, Type type)
     {
-        // Parameters passed by reference are not supported.
-        if (type.IsByRef || type.IsPointer)
+        // Pointer parameters are not supported.
+        if (type.IsPointer)
             return null;
 
         // The null literal converts to a reference type, a nullable value type, or a struct with a user-defined
@@ -1165,7 +1169,8 @@ partial class ExpressionBuilder
     /// </returns>
     private static Expression CreateDefaultArgument(ParameterInfo parameter)
     {
-        var type = parameter.ParameterType;
+        // An optional 'in' parameter gets a value of the type it refers to.
+        var type = parameter.ParameterType.GetNonRefType();
         var value = parameter.DefaultValue;
 
         // A parameter declared with [Optional] and without a default value gets Type.Missing
@@ -1199,6 +1204,10 @@ partial class ExpressionBuilder
     /// </returns>
     private static Expression ConvertArgument(Expression argument, Type type)
     {
+        // An argument for an 'in' or 'ref readonly' parameter is passed as a value of the type the parameter
+        // refers to, and Expression passes it by reference.
+        type = type.GetNonRefType();
+
         if (argument.Type == type)
             return argument;
 

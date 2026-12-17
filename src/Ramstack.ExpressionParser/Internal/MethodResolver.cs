@@ -47,6 +47,25 @@ internal static class MethodResolver
             // Validate the parameters.
             var parameters = candidates[i].GetParameters();
 
+            //
+            // 12.6.4.2 Applicable function member
+            // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/expressions#12642-applicable-function-member
+            //
+            // For each argument in A, one of the following is true:
+            // * The parameter-passing modes are identical, and one of the following is true:
+            //   * The parameter is a value parameter or parameter collection, and an implicit conversion (§10.2)
+            //     exists from the argument expression to its type.
+            //   * The parameter is an input, reference, or output parameter, and an identity conversion exists
+            //     between the argument type and parameter type.
+            // * The argument has value passing mode, the parameter is an input or ref readonly reference parameter,
+            //   and an implicit conversion exists from the argument expression to the parameter type.
+            //
+
+            // An argument cannot have the 'ref' or 'out' modifier, so it always has value passing mode,
+            // and a method with a 'ref' or 'out' parameter is not applicable.
+            if (Array.Exists(parameters, static p => p.IsRefOrOut()))
+                continue;
+
             // Match method by parameter count
             if (parameters.Length == 0)
             {
@@ -121,13 +140,7 @@ internal static class MethodResolver
                 // Classic argument coercion checks
 
                 // get the formal type
-                var parameterType = parameters[j].ParameterType;
-
-                if (parameterType.IsByRef)
-                {
-                    Debug.Assert(parameterType.GetElementType() is not null);
-                    parameterType = parameterType.GetElementType()!;
-                }
+                var parameterType = parameters[j].ParameterType.GetNonRefType();
 
                 // the type is the same
                 if (parameterType == argumentTypes[j])
