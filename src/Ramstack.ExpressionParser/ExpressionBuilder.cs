@@ -388,6 +388,8 @@ public partial class ExpressionBuilder(Binder binder) : ExprVisitor<Expression>
 
         try
         {
+            // Expression does not find a user-defined operator or conversion with an 'in' parameter,
+            // so such an operator is passed explicitly. Otherwise, Expression selects the operator by itself.
             switch (expr.UnaryType)
             {
                 case UnaryType.Not:
@@ -401,7 +403,7 @@ public partial class ExpressionBuilder(Binder binder) : ExprVisitor<Expression>
                     var logicalNot = nonNullableType.GetMethod(
                         "op_LogicalNot",
                         BindingFlags.Public | BindingFlags.Static | BindingFlags.FlattenHierarchy,
-                        [nonNullableType]);
+                        [nonNullableType]) ?? TypeUtils.FindInParameterOperator("op_LogicalNot", [operand.Type]);
 
                     if (logicalNot is null)
                         Error.NonApplicableUnaryOperator(expr, operandType);
@@ -409,13 +411,15 @@ public partial class ExpressionBuilder(Binder binder) : ExprVisitor<Expression>
                     return Expression.Not(operand, logicalNot);
 
                 case UnaryType.Negate:
-                    return Expression.Negate(operand);
+                    return Expression.Negate(operand, TypeUtils.FindInParameterOperator("op_UnaryNegation", [operand.Type]));
 
                 case UnaryType.UnaryPlus:
-                    return Expression.UnaryPlus(operand);
+                    return Expression.UnaryPlus(operand, TypeUtils.FindInParameterOperator("op_UnaryPlus", [operand.Type]));
 
                 case UnaryType.OnesComplement:
-                    operand = Expression.OnesComplement(operand);
+                    var onesComplement = TypeUtils.FindInParameterOperator("op_OnesComplement", [operand.Type]);
+                    operand = Expression.OnesComplement(operand, onesComplement);
+
                     return nonNullableType.IsEnum
                         ? Expression.Convert(operand, operandType)
                         : operand;
@@ -429,7 +433,7 @@ public partial class ExpressionBuilder(Binder binder) : ExprVisitor<Expression>
                         || operand.Type.IsClass && type.IsAssignableFrom(operand.Type))
                         return operand;
 
-                    return Expression.Convert(operand, type);
+                    return Expression.Convert(operand, type, TypeUtils.FindInParameterConversionOperator(operand.Type, type));
 
                 default:
                     var message = $"The unary expression type '{expr.UnaryType}' is not supported.";

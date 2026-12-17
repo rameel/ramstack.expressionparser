@@ -398,6 +398,37 @@ public class ExpressionParserTest
         }
     }
 
+    private static IEnumerable<TestCaseData> InParameterOperatorSource
+    {
+        get
+        {
+            // As in C#, a user-defined operator or conversion with 'in' parameters applies as the same operator
+            // with parameters passed by value does.
+            yield return Case("Rating - Rival", c => c.Rating - c.Rival);
+            yield return Case("Rating == Rival", c => c.Rating == c.Rival);
+            yield return Case("Rating != Rival", c => c.Rating != c.Rival);
+            yield return Case("Rating < Rival", c => c.Rating < c.Rival);
+            yield return Case("NullableRating - Rating", c => c.NullableRating - c.Rating);
+            yield return Case("NullableRating == Rating", c => c.NullableRating == c.Rating);
+            yield return Case("Scale * Count", c => c.Scale * c.Count);
+            yield return Case("-Rating", c => -c.Rating);
+            yield return Case("!Rating", c => !c.Rating);
+            yield return Case("-NullableRating", c => -c.NullableRating);
+            yield return Case("!NullableRating", c => !c.NullableRating);
+            #pragma warning disable CS8073
+            yield return Case("Rating == null", c => c.Rating == null);
+            #pragma warning restore CS8073
+            yield return Case("Remark + null", c => c.Remark + null);
+            yield return Case("(Rating :> long)", c => (long)c.Rating);
+            yield return Case("(Rating :> int)", c => (int)c.Rating);
+            yield return Case("Switch && true", c => c.Switch && true);
+            yield return Case("Switch ? 1 : 0", c => c.Switch ? 1 : 0);
+
+            static TestCaseData Case<T>(string expression, Expression<Func<InOperatorContext, T>> expected) =>
+                new TestCaseData(expression, expected).SetArgDisplayNames(expression);
+        }
+    }
+
     private static IEnumerable<TestCaseData> NullCoalescingOnReferenceTypeSource
     {
         get
@@ -1423,6 +1454,56 @@ public class ExpressionParserTest
 
         Assert.That(result.Success, Is.False);
         Assert.That(result.ErrorMessage, Is.EqualTo($"Delegate '{type}' has some invalid arguments."));
+    }
+
+    [TestCaseSource(nameof(InParameterOperatorSource))]
+    public void Parse_InParameterOperator_BuildsTreeOfCSharp(string expression, LambdaExpression expected)
+    {
+        var result = ExpressionParser.Parse(expression, new ContextAwareBinder(expected.Parameters[0]));
+
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(result.Value!.ToString(), Is.EqualTo(expected.Body.ToString()));
+        Assert.That(DescribeNodes(result.Value), Is.EqualTo(DescribeNodes(expected.Body)));
+    }
+
+    [TestCase("(Rating - Rival).Points", typeof(int), -2)]
+    [TestCase("Rating == Rival", typeof(bool), false)]
+    [TestCase("Rating != Rival", typeof(bool), true)]
+    [TestCase("Rating < Rival", typeof(bool), true)]
+    [TestCase("Rating > Rival", typeof(bool), false)]
+    [TestCase("(NullableRating - Rating).Value.Points", typeof(int), 1)]
+    [TestCase("NullableRating == Rating", typeof(bool), false)]
+    [TestCase("(Scale * Count).Factor", typeof(int), 14)]
+    [TestCase("(-Rating).Points", typeof(int), -3)]
+    [TestCase("(~Rating).Points", typeof(int), -4)]
+    [TestCase("!Rating", typeof(bool), false)]
+    [TestCase("(-NullableRating).Value.Points", typeof(int), -4)]
+    [TestCase("!NullableRating", typeof(bool?), false)]
+    [TestCase("Rating == null", typeof(bool), false)]
+    [TestCase("Rating != null", typeof(bool), true)]
+    [TestCase("Remark + null", typeof(string), "l+null")]
+    [TestCase("(Rating :> long)", typeof(long), 3L)]
+    [TestCase("(Rating :> int)", typeof(int), 3)]
+    [TestCase("Switch && true", typeof(bool), true)]
+    [TestCase("Switch ? 1 : 0", typeof(int), 1)]
+    [TestCase("Twice(Rating)", typeof(long), 6L)]
+    public void Evaluate_InParameterOperator_AppliesOperator(string expression, Type type, object? expected) =>
+        AssertResult(new InOperatorContext(), expression, type, expected);
+
+    // As in C#, an operator with parameters passed by value is better than the same operator with 'in' parameters.
+    [Test]
+    public void Evaluate_OperatorWithValueAndInParameterOverloads_SelectsValueParameters() =>
+        AssertResult(new InOperatorContext(), "Pair - Pair", typeof(string), "value");
+
+    // C# rejects this expression as well, since neither operator is better: each passes a different parameter by reference.
+    [Test]
+    public void Parse_AmbiguousInParameterOperator_ReturnsError()
+    {
+        var parameter = Expression.Parameter(typeof(InOperatorContext), "c");
+        var result = ExpressionParser.Parse("Pair + Pair", new ContextAwareBinder(parameter));
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ErrorMessage, Is.EqualTo($"Operator '+' cannot be applied to operands of type '{typeof(Pair)}' and '{typeof(Pair)}'."));
     }
 
     [TestCase("-NullableInt", typeof(int?), -5)]
@@ -3103,6 +3184,105 @@ public class ExpressionParserTest
     public delegate int RefFunc(ref int value);
 
     public delegate int OutFunc(out int value);
+
+    public class InOperatorContext
+    {
+        public Rating Rating { get; } = new(3);
+        public Rating Rival { get; } = new(5);
+        public Rating? NullableRating { get; } = new Rating(4);
+        public Scale Scale { get; } = new(2);
+        public Remark Remark { get; } = "l";
+        public Switch Switch { get; } = new(true);
+        public Pair Pair { get; }
+        public int Count { get; } = 7;
+        public Func<long, long> Twice { get; } = value => value * 2;
+    }
+
+    public readonly struct Rating(int points) : IEquatable<Rating>
+    {
+        public int Points { get; } = points;
+
+        public static Rating operator -(in Rating x, in Rating y) =>
+            new(x.Points - y.Points);
+
+        public static Rating operator -(in Rating x) =>
+            new(-x.Points);
+
+        public static Rating operator ~(in Rating x) =>
+            new(~x.Points);
+
+        public static bool operator !(in Rating x) =>
+            x.Points == 0;
+
+        public static bool operator ==(in Rating x, in Rating y) =>
+            x.Points == y.Points;
+
+        public static bool operator !=(in Rating x, in Rating y) =>
+            x.Points != y.Points;
+
+        public static bool operator <(in Rating x, in Rating y) =>
+            x.Points < y.Points;
+
+        public static bool operator >(in Rating x, in Rating y) =>
+            x.Points > y.Points;
+
+        public static implicit operator long(in Rating rating) =>
+            rating.Points;
+
+        public static explicit operator int(in Rating rating) =>
+            rating.Points;
+
+        public bool Equals(Rating other) =>
+            Points == other.Points;
+
+        public override bool Equals(object? obj) =>
+            obj is Rating other && Equals(other);
+
+        public override int GetHashCode() =>
+            Points;
+    }
+
+    public class Scale(int factor)
+    {
+        public int Factor { get; } = factor;
+
+        public static Scale operator *(in Scale x, in int y) =>
+            new(x.Factor * y);
+    }
+
+    public readonly struct Remark(string? text)
+    {
+        public string? Text { get; } = text;
+
+        public static implicit operator Remark(in string? text) =>
+            new(text);
+
+        public static string operator +(in Remark x, in Remark y) =>
+            $"{x.Text ?? "null"}+{y.Text ?? "null"}";
+    }
+
+    public readonly struct Switch(bool isOn)
+    {
+        public static implicit operator bool(in Switch value) =>
+            value.IsOn;
+
+        public bool IsOn { get; } = isOn;
+    }
+
+    public readonly struct Pair
+    {
+        public static string operator -(Pair x, Pair y) =>
+            "value";
+
+        public static string operator -(in Pair x, in Pair y) =>
+            "in";
+
+        public static string operator +(in Pair x, Pair y) =>
+            "in, value";
+
+        public static string operator +(Pair x, in Pair y) =>
+            "value, in";
+    }
 
     public class ArrayContext
     {
