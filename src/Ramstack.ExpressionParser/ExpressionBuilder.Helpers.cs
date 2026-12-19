@@ -353,7 +353,7 @@ partial class ExpressionBuilder
             .Where(m => m.Name == "op_Addition")
             .ToArray();
 
-        if (operators.Length == 0 || MethodResolver.ResolveMethod(operators, [lhs.Type, rhs.Type]) is not MethodInfo method)
+        if (operators.Length == 0 || MethodResolver.ResolveMethod(operators, [lhs.Type, rhs.Type], out _) is not MethodInfo method)
             return null;
 
         var parameters = method.GetParameters();
@@ -387,7 +387,7 @@ partial class ExpressionBuilder
         var types = new Type[arguments.Count];
         Array.Fill(types, type);
 
-        var method = (MethodInfo?)MethodResolver.ResolveMethod(s_concatMethods, types);
+        var method = (MethodInfo?)MethodResolver.ResolveMethod(s_concatMethods, types, out _);
         Debug.Assert(method is not null);
 
         return Expression.Call(method, CreateInjectingArguments(method, arguments));
@@ -932,6 +932,17 @@ partial class ExpressionBuilder
 
         return types;
     }
+
+    /// <summary>
+    /// Returns the types of the specified arguments to show in an error message.
+    /// </summary>
+    /// <param name="nodes">The nodes of the arguments.</param>
+    /// <param name="types">The types of the arguments.</param>
+    /// <returns>
+    /// The types of the arguments in the same order, with <see langword="null" /> for the null literal.
+    /// </returns>
+    private static IEnumerable<Type?> GetDisplayTypes(IReadOnlyList<Expr> nodes, Type[] types) =>
+        types.Select((type, i) => IsNullLiteral(nodes[i]) ? null : type);
 
     private static List<Expression> CreateInjectingArguments(MethodInfo method, IReadOnlyList<Expression> args)
     {

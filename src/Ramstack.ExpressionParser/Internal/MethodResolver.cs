@@ -19,6 +19,8 @@ internal static class MethodResolver
     /// </summary>
     /// <param name="match">The candidate methods.</param>
     /// <param name="argumentTypes">The argument types used to locate a matching method.</param>
+    /// <param name="ambiguousMethods">When this method returns, contains the methods among which the choice
+    /// is ambiguous, or an empty array if it is not. A method that matches worse than another one is not included.</param>
     /// <returns>
     /// The method that best matches the argument types, or <see langword="null" /> if no candidate
     /// accepts the argument types or none of them matches better than all the others.
@@ -28,8 +30,10 @@ internal static class MethodResolver
     /// an applicable method declared in a base type of the type that declares another applicable
     /// method is not considered.
     /// </remarks>
-    public static MethodBase? ResolveMethod(IReadOnlyList<MethodBase> match, Type[] argumentTypes)
+    public static MethodBase? ResolveMethod(IReadOnlyList<MethodBase> match, Type[] argumentTypes, out MethodBase[] ambiguousMethods)
     {
+        ambiguousMethods = [];
+
         if (match.Count == 0)
             throw new ArgumentException("Value cannot be an empty collection.");
 
@@ -245,12 +249,9 @@ internal static class MethodResolver
             }
         }
 
-        if (ambiguous)
-            return null;
-
         // The candidates before the winner may not have been compared with it,
         // so check that the winner is also more specific than each of them.
-        for (var i = 0; i < min; i++)
+        for (var i = 0; i < min && !ambiguous; i++)
         {
             var result = FindMostSpecificMethod(
                 candidates[min],
@@ -259,11 +260,39 @@ internal static class MethodResolver
                 parameterArrayTypes[i],
                 argumentTypes);
 
-            if (result != 1)
-                return null;
+            ambiguous = result != 1;
         }
 
-        return candidates[min];
+        if (!ambiguous)
+            return candidates[min];
+
+        ambiguousMethods = candidates
+            .Take(currentIndex)
+            .Where((_, i) => !IsWorseThanAnother(i))
+            .ToArray();
+
+        return null;
+
+        bool IsWorseThanAnother(int index)
+        {
+            for (var i = 0; i < currentIndex; i++)
+            {
+                if (i == index)
+                    continue;
+
+                var result = FindMostSpecificMethod(
+                    candidates[index],
+                    parameterArrayTypes[index],
+                    candidates[i],
+                    parameterArrayTypes[i],
+                    argumentTypes);
+
+                if (result == 2)
+                    return true;
+            }
+
+            return false;
+        }
     }
 
     /// <summary>

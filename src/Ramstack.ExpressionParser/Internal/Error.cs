@@ -16,6 +16,26 @@ internal static class Error
         throw new ParseErrorException($"Cannot resolve symbol '{identifier}'.");
 
     /// <summary>
+    /// Throws a <see cref="ParseErrorException" /> indicating that no method with the specified name
+    /// accepts the specified arguments.
+    /// </summary>
+    /// <param name="name">The <see cref="Identifier" /> representing the name of the method.</param>
+    /// <param name="argumentTypes">The types of the arguments, with <see langword="null" /> for the null literal.</param>
+    [DoesNotReturn]
+    public static void CannotResolveMethod(Identifier name, IEnumerable<Type?> argumentTypes) =>
+        throw new ParseErrorException($"Cannot resolve method '{name}({FormatTypes(argumentTypes)})'.");
+
+    /// <summary>
+    /// Throws a <see cref="ParseErrorException" /> indicating that no indexer of the specified type
+    /// accepts the specified arguments.
+    /// </summary>
+    /// <param name="type">The <see cref="Type" /> of the indexed expression.</param>
+    /// <param name="argumentTypes">The types of the arguments, with <see langword="null" /> for the null literal.</param>
+    [DoesNotReturn]
+    public static void CannotResolveIndexer(Type type, IEnumerable<Type?> argumentTypes) =>
+        throw new ParseErrorException($"Cannot resolve indexer '{type}.this[{FormatTypes(argumentTypes)}]'.");
+
+    /// <summary>
     /// Throws a <see cref="ParseErrorException" /> indicating an identifier was expected.
     /// </summary>
     /// <param name="expr">The <see cref="Expr" /> encountered where an identifier was expected.</param>
@@ -175,6 +195,9 @@ internal static class Error
 
         return parameters.Length == 0
             ? $"{property.DeclaringType}.{property.Name}"
-            : $"{property.DeclaringType}.this[{string.Join(", ", parameters.Select(p => p.ParameterType))}]";
+            : $"{property.DeclaringType}.this[{FormatTypes(parameters.Select(p => p.ParameterType))}]";
     }
+
+    private static string FormatTypes(IEnumerable<Type?> types) =>
+        string.Join(", ", types.Select(t => t?.ToString() ?? "<null>"));
 }
