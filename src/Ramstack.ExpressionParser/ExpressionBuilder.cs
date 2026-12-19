@@ -208,9 +208,9 @@ public partial class ExpressionBuilder(Binder binder) : ExprVisitor<Expression>
             if (methods.Count == 0)
                 Error.NonIndexingType(self.Type);
 
-            var method = (MethodInfo?)MethodResolver.ResolveMethod(methods, argumentTypes, out var ambiguous);
-            if (ambiguous)
-                Error.AmbiguousMatch(indexers);
+            var method = (MethodInfo?)MethodResolver.ResolveMethod(methods, argumentTypes, out var ambiguousMethods);
+            if (ambiguousMethods.Length > 0)
+                Error.AmbiguousMatch(ambiguousMethods.Select(m => indexers[methods.IndexOf(m)]));
 
             if (method is null)
                 Error.CannotResolveIndexer(self.Type, GetDisplayTypes(expr.Parameters, argumentTypes));

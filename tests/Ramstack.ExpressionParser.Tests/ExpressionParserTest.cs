@@ -1115,6 +1115,23 @@ public class ExpressionParserTest
         Assert.That(result.ErrorMessage, Does.StartWith("Ambiguous match found").And.Contain(nameof(FallbackContext)));
     }
 
+    // Neither an overload that does not accept the arguments nor one that is worse than another overload is listed.
+    [TestCase("Choose(\"x\", \"y\")", "Choose(System.String, System.Object)", "Choose(System.IComparable, System.String)")]
+    [TestCase("Choices[\"x\", \"y\"]", "Item [System.String, System.Object]", "Item [System.IComparable, System.String]")]
+    [TestCase("abs(-1.5f)", "Abs(Single) (in System.Math)", "Abs(Single) (in System.MathF)")]
+    public void Parse_AmbiguousCall_ListsOnlyAmbiguousCandidates(string expression, string first, string second)
+    {
+        var parameter = Expression.Parameter(typeof(AmbiguousContext), "c");
+        var result = ExpressionParser.Parse(expression, new ContextAwareBinder(parameter));
+
+        Assert.That(result.Success, Is.False);
+
+        var lines = result.ErrorMessage!.Split("\r\n    ");
+        Assert.That(lines[0], Is.EqualTo("Ambiguous match found:"));
+        Assert.That(lines, Has.Length.EqualTo(3));
+        Assert.That(lines[1..], Has.One.Contains(first).And.One.Contains(second));
+    }
+
     [Test]
     public void BindToMethod_NoApplicableMethod_ReturnsNull()
     {
@@ -2340,6 +2357,24 @@ public class ExpressionParserTest
 
         public string Pow(object x, double y) => "context.Pow(object, double)";
         public string Pow(double x, object y) => "context.Pow(double, object)";
+    }
+
+    public class AmbiguousContext
+    {
+        public AmbiguousIndexer Choices { get; } = new();
+
+        public static string Choose(int a, int b) => "(int, int)";
+        public static string Choose(object a, string b) => "(object, string)";
+        public static string Choose(string a, object b) => "(string, object)";
+        public static string Choose(IComparable a, string b) => "(IComparable, string)";
+    }
+
+    public class AmbiguousIndexer
+    {
+        public string this[int a, int b] => "[int, int]";
+        public string this[object a, string b] => "[object, string]";
+        public string this[string a, object b] => "[string, object]";
+        public string this[IComparable a, string b] => "[IComparable, string]";
     }
 
     public class IndexerContext
