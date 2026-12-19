@@ -140,6 +140,91 @@ internal static class TypeUtils
     }
 
     /// <summary>
+    /// Determines whether a value of type <paramref name="source" /> can be assigned to type <paramref name="target" />
+    /// by the rules of C#.
+    /// </summary>
+    /// <param name="source">The type to convert from.</param>
+    /// <param name="target">The type to convert to.</param>
+    /// <returns>
+    /// <see langword="true" /> if an identity, implicit reference, or boxing conversion exists, or if
+    /// <paramref name="target" /> is the nullable form of <paramref name="source" />; otherwise, <see langword="false" />.
+    /// </returns>
+    /// <remarks>
+    /// The method differs from <see cref="Type.IsAssignableFrom" /> only for arrays and for variant type arguments.
+    /// The CLR does not distinguish array elements of integer and enum types of the same size, so it assigns
+    /// an <see cref="int" /> array to a <see cref="uint" /> array and reinterprets the elements.
+    /// </remarks>
+    public static bool CanAssign(Type source, Type target)
+    {
+        //
+        // 10.2.8 Implicit reference conversions
+        // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/conversions#1028-implicit-reference-conversions
+        //
+        // * From an array_type S with an element type Sᵢ to an array_type T with an element type Tᵢ, provided all of
+        //   the following are true:
+        //   * S and T differ only in element type. In other words, S and T have the same number of dimensions.
+        //   * An implicit reference conversion exists from Sᵢ to Tᵢ.
+        // * From a single-dimensional array type S[] to System.Collections.Generic.IList<T>,
+        //   System.Collections.Generic.IReadOnlyList<T>, and their base interfaces, provided that there is
+        //   an implicit identity or reference conversion from S to T.
+        // * From any reference_type to an interface or delegate type T if it has an implicit identity or reference
+        //   conversion to an interface or delegate type T₀ and T₀ is variance-convertible (§19.2.3.3) to T.
+        //
+        if (source == target)
+            return true;
+
+        // The CLR accepts every conversion that C# does, so only the types it accepts are checked further.
+        if (!target.IsAssignableFrom(source))
+            return false;
+
+        if (target.IsArray)
+            return CanAssignTypeArgument(source.GetElementType()!, target.GetElementType()!);
+
+        if (!target.IsGenericType || !target.IsInterface && !target.IsSubclassOf(typeof(Delegate)))
+            return true;
+
+        // All generic interfaces of an array have a single type argument, the type of its elements.
+        if (source.IsArray)
+            return CanAssignTypeArgument(source.GetElementType()!, target.GetGenericArguments()[0]);
+
+        return source.GetInterfaces()
+            .Append(source)
+            .Any(type => IsVarianceConvertible(type, target));
+
+        static bool IsVarianceConvertible(Type source, Type target)
+        {
+            var definition = target.GetGenericTypeDefinition();
+            if (!source.IsGenericType || source.GetGenericTypeDefinition() != definition)
+                return false;
+
+            var parameters = definition.GetGenericArguments();
+            var sourceArguments = source.GetGenericArguments();
+            var targetArguments = target.GetGenericArguments();
+
+            for (var i = 0; i < parameters.Length; i++)
+            {
+                var (from, to) = (sourceArguments[i], targetArguments[i]);
+
+                var convertible = (parameters[i].GenericParameterAttributes & GenericParameterAttributes.VarianceMask) switch
+                {
+                    GenericParameterAttributes.Covariant => CanAssignTypeArgument(from, to),
+                    GenericParameterAttributes.Contravariant => CanAssignTypeArgument(to, from),
+                    _ => from == to
+                };
+
+                if (!convertible)
+                    return false;
+            }
+
+            return true;
+        }
+
+        // An array element or a variant type argument allows only an identity or reference conversion.
+        static bool CanAssignTypeArgument(Type source, Type target) =>
+            source == target || !source.IsValueType && CanAssign(source, target);
+    }
+
+    /// <summary>
     /// Attempts to find an implicit conversion operator declared in the source type.
     /// </summary>
     /// <param name="source">The type to convert from.</param>
@@ -204,7 +289,7 @@ internal static class TypeUtils
         // Reference and boxing conversions.
         // A value of a nullable type is boxed as a value of its underlying type.
         if (!target.IsValueType)
-            return target.IsAssignableFrom(sourceType);
+            return CanAssign(sourceType, target);
 
         // A value of a nullable type converts only to a nullable type.
         // A conversion between the underlying types also applies to their nullable forms.
@@ -427,7 +512,8 @@ internal static class TypeUtils
     public static MethodInfo? FindInParameterOperator(string name, Type[] types)
     {
         // Expression finds an operator by the types of the operands but skips one whose parameters are passed
-        // by reference, as with the 'in' modifier. Such an operator is found here by the same rules: it is declared
+        // by reference, as with the 'in' modifier. Such an operator is found here by the same rules, except that
+        // reference types are matched by the rules of C# rather than those of the CLR: it is declared
         // in the non-nullable type of an operand, and its parameter types match the types of the operands or,
         // for the lifted form, their non-nullable types. As in C#, an operator with parameters passed by value
         // is better than the same operator with 'in' parameters, and Expression finds it by itself.
@@ -471,7 +557,7 @@ internal static class TypeUtils
             if (parameterType == operandType)
                 return true;
 
-            return !parameterType.IsValueType && !operandType.IsValueType && parameterType.IsAssignableFrom(operandType);
+            return !parameterType.IsValueType && !operandType.IsValueType && CanAssign(operandType, parameterType);
         }
     }
 

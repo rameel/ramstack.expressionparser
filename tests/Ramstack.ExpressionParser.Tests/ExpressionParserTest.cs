@@ -1403,6 +1403,94 @@ public class ExpressionParserTest
         Assert.That(result.ErrorMessage, Does.StartWith(expected));
     }
 
+    // C# rejects these conversions as well: an array converts to an array of another element type only if both element
+    // types are reference types, while the CLR also reads int[] as uint[] and DayOfWeek[] as int[].
+    [TestCase("First(Numbers)", "Cannot resolve method 'First(System.Int32[])'.")]
+    [TestCase("FirstOf(Numbers)", "Cannot resolve method 'FirstOf(System.Int32[])'.")]
+    [TestCase("FirstInt(Days)", "Cannot resolve method 'FirstInt(System.DayOfWeek[])'.")]
+    [TestCase("CountArrays(Numbers)", "Cannot resolve method 'CountArrays(System.Int32[])'.")]
+    [TestCase("TakeJagged(Jagged)", "Cannot resolve method 'TakeJagged(System.Int32[][])'.")]
+    [TestCase("TakeMatrix(Matrix)", "Cannot resolve method 'TakeMatrix(System.Int32[,])'.")]
+    [TestCase("TakeSequence(Numbers)", "Cannot resolve method 'TakeSequence(System.Int32[])'.")]
+    [TestCase("TakeList(Numbers)", "Cannot resolve method 'TakeList(System.Int32[])'.")]
+    [TestCase("TakeReadOnlyList(Numbers)", "Cannot resolve method 'TakeReadOnlyList(System.Int32[])'.")]
+    [TestCase("TakeArrays(Jagged)", "Cannot resolve method 'TakeArrays(System.Int32[][])'.")]
+    [TestCase("TakeArrays(Batch)", "Cannot resolve method 'TakeArrays(Ramstack.Parsing.ExpressionParserTest+NumberBatch)'.")]
+    [TestCase("TakeSequences(Jagged)", "Cannot resolve method 'TakeSequences(System.Int32[][])'.")]
+    [TestCase("Reader[Numbers]", "Cannot resolve indexer 'Ramstack.Parsing.ExpressionParserTest+UnsignedReader.this[System.Int32[]]'.")]
+    [TestCase("FirstFunc(Numbers)", "Delegate 'System.Func`2[System.UInt32[],System.UInt32]' has some invalid arguments.")]
+    [TestCase("SumFunc(Numbers)", "Delegate 'System.Func`2[System.Collections.Generic.IEnumerable`1[System.UInt32],System.UInt32]' has some invalid arguments.")]
+    [TestCase("Naturals ?? Numbers", "Operator '??' cannot be applied to operands of type 'System.UInt32[]' and 'System.Int32[]'.")]
+    [TestCase("Naturals == Numbers", "Operator '==' cannot be applied to operands of type 'System.UInt32[]' and 'System.Int32[]'.")]
+    [TestCase("Numbers != Days", "Operator '!=' cannot be applied to operands of type 'System.Int32[]' and 'System.DayOfWeek[]'.")]
+    [TestCase("Flag ? Naturals : Numbers", "Operator '?:' cannot be applied to operands of type 'System.UInt32[]' and 'System.Int32[]'.")]
+    [TestCase("Reader + Numbers", "Operator '+' cannot be applied to operands of type 'Ramstack.Parsing.ExpressionParserTest+UnsignedReader' and 'System.Int32[]'.")]
+    [TestCase("Reader - Numbers", "Operator '-' cannot be applied to operands of type 'Ramstack.Parsing.ExpressionParserTest+UnsignedReader' and 'System.Int32[]'.")]
+    public void Parse_ArrayOfOtherValueType_ReturnsError(string expression, string expected)
+    {
+        var parameter = Expression.Parameter(typeof(ArrayConversionContext), "c");
+        var result = ExpressionParser.Parse(expression, new ContextAwareBinder(parameter));
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ErrorMessage, Is.EqualTo(expected));
+        Assert.That(result.Exception, Is.Null);
+    }
+
+    // C# rejects these conversions as well: a variant type argument converts by the same rules as an array element.
+    [TestCase("TakeArrays(ArrayList)")]
+    [TestCase("TakeArrays(ArraySequence)")]
+    [TestCase("TakeFactory(Factory)")]
+    [TestCase("TakeHandler(Handler)")]
+    [TestCase("UnsignedArraySequence ?? ArraySequence")]
+    [TestCase("NullBatch ?? UnsignedArraySequence")]
+    [TestCase("Flag ? UnsignedArraySequence : ArrayList")]
+    [TestCase("Flag ? UnsignedArraySequence : Batch")]
+    [TestCase("UnsignedFactory == Factory")]
+    [TestCase("UnsignedFactory != Factory")]
+    [TestCase("UnsignedFactory + Factory")]
+    [TestCase("UnsignedFactory - Factory")]
+    public void Parse_VariantTypeOfArrayOfOtherValueType_ReturnsError(string expression)
+    {
+        var parameter = Expression.Parameter(typeof(ArrayConversionContext), "c");
+        var result = ExpressionParser.Parse(expression, new ContextAwareBinder(parameter));
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.Exception, Is.Null);
+    }
+
+    [TestCase("First(Naturals)", typeof(uint), 1u)]
+    [TestCase("FirstOf(Naturals)", typeof(uint), 1u)]
+    [TestCase("CountArrays(Naturals)", typeof(int), 1)]
+    [TestCase("CountObjects(Words)", typeof(int), 2)]
+    [TestCase("CountObjects(Numbers)", typeof(int), 1)]
+    [TestCase("CountObjects(Jagged)", typeof(int), 2)]
+    [TestCase("TakeObjects(Words)", typeof(string), "IEnumerable<object>")]
+    [TestCase("TakeObjects(Jagged)", typeof(string), "IEnumerable<object>")]
+    [TestCase("TakeObjectList(Words)", typeof(string), "IList<object>")]
+    [TestCase("TakeObjectArrays(WordsList)", typeof(string), "IEnumerable<object[]>")]
+    [TestCase("TakeObjectArrays(JaggedWords)", typeof(string), "IEnumerable<object[]>")]
+    [TestCase("TakeNumberSequences(Jagged)", typeof(string), "IEnumerable<IEnumerable<int>>")]
+    [TestCase("TakeNumberSequences(ArrayList)", typeof(string), "IEnumerable<IEnumerable<int>>")]
+    [TestCase("TakeSequenceArray(Jagged)", typeof(string), "IEnumerable<int>[]")]
+    [TestCase("TakeObjectFactory(WordsFactory)", typeof(string), "Func<object[]>")]
+    [TestCase("TakeWordsHandler(ObjectsHandler)", typeof(string), "Action<string[]>")]
+    [TestCase("TakeUntyped(Numbers)", typeof(string), "Array")]
+    [TestCase("Reader[Naturals]", typeof(string), "[1]")]
+    [TestCase("Reader + Naturals", typeof(string), "+1")]
+    [TestCase("Reader - Naturals", typeof(string), "-1")]
+    [TestCase("Reader * Words", typeof(string), "*a")]
+    [TestCase("FirstFunc(Naturals)", typeof(uint), 1u)]
+    [TestCase("Words == Objects", typeof(bool), false)]
+    [TestCase("ArraySequence == ArrayList", typeof(bool), false)]
+    public void Evaluate_ArrayOfReferenceTypeOrSameType_ConvertsAsCSharp(string expression, Type type, object expected) =>
+        AssertResult(new ArrayConversionContext(), expression, type, expected);
+
+    [TestCase("Choose(Numbers)", "object")]
+    [TestCase("Choose(Naturals)", "uint[]")]
+    [TestCase("ChooseArrays(ArrayList)", "IEnumerable<int[]>")]
+    public void Evaluate_OverloadForArrayOfOtherValueType_SelectsOverloadOfCSharp(string expression, string expected) =>
+        AssertResult(new ArrayConversionContext(), expression, typeof(string), expected);
+
     [TestCaseSource(nameof(DelegateOperatorSource))]
     public void Parse_DelegateOperator_BuildsTreeOfCSharp(string expression, LambdaExpression expected)
     {
@@ -2458,6 +2546,82 @@ public class ExpressionParserTest
         public static int Sum(params int[] values) => values.Sum();
         public static int Count(params object[] values) => values.Length;
         public bool IsWords(params string[] values) => ReferenceEquals(values, Words);
+    }
+
+    [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "The tests resolve instance members.")]
+    public class ArrayConversionContext
+    {
+        public bool Flag => true;
+        public int[] Numbers { get; } = [-1, 2];
+        public uint[] Naturals { get; } = [1, 2];
+        public DayOfWeek[] Days { get; } = [DayOfWeek.Friday];
+        public string[] Words { get; } = ["a", "b"];
+        public object[] Objects { get; } = ["o"];
+        public int[][] Jagged { get; } = [[-1], [2]];
+        public string[][] JaggedWords { get; } = [["a"]];
+        public int[,] Matrix { get; } = new int[,] { { -1 } };
+        public List<int[]> ArrayList { get; } = [[-1]];
+        public List<string[]> WordsList { get; } = [["a"]];
+        public IEnumerable<int[]> ArraySequence { get; } = [[-1]];
+        public IEnumerable<uint[]> UnsignedArraySequence { get; } = [[1]];
+        public NumberBatch Batch { get; }
+        public NumberBatch? NullBatch { get; }
+        public UnsignedReader Reader { get; } = new();
+
+        public Func<uint[], uint> FirstFunc { get; } = values => values[0];
+        public Func<IEnumerable<uint>, uint> SumFunc { get; } = values => values.Aggregate((x, y) => x + y);
+        public Func<int[]> Factory { get; } = () => [-1];
+        public Func<uint[]> UnsignedFactory { get; } = () => [1];
+        public Func<string[]> WordsFactory { get; } = () => ["a"];
+        public Action<int[]> Handler { get; } = _ => { };
+        public Action<object[]> ObjectsHandler { get; } = _ => { };
+
+        public static uint First(uint[] values) => values[0];
+        public static uint FirstOf(params uint[] values) => values[0];
+        public static int FirstInt(params int[] values) => values[0];
+        public static int CountArrays(params uint[][] values) => values.Length;
+        public static int CountObjects(params object[] values) => values.Length;
+
+        public static string TakeJagged(uint[][] _) => "uint[][]";
+        public static string TakeMatrix(uint[,] _) => "uint[,]";
+        public static string TakeSequence(IEnumerable<uint> _) => "IEnumerable<uint>";
+        public static string TakeList(IList<uint> _) => "IList<uint>";
+        public static string TakeReadOnlyList(IReadOnlyList<uint> _) => "IReadOnlyList<uint>";
+        public static string TakeArrays(IEnumerable<uint[]> _) => "IEnumerable<uint[]>";
+        public static string TakeSequences(IEnumerable<IEnumerable<uint>> _) => "IEnumerable<IEnumerable<uint>>";
+        public static string TakeFactory(Func<uint[]> _) => "Func<uint[]>";
+        public static string TakeHandler(Action<uint[]> _) => "Action<uint[]>";
+
+        public static string TakeObjects(IEnumerable<object> _) => "IEnumerable<object>";
+        public static string TakeObjectList(IList<object> _) => "IList<object>";
+        public static string TakeObjectArrays(IEnumerable<object[]> _) => "IEnumerable<object[]>";
+        public static string TakeNumberSequences(IEnumerable<IEnumerable<int>> _) => "IEnumerable<IEnumerable<int>>";
+        public static string TakeSequenceArray(IEnumerable<int>[] _) => "IEnumerable<int>[]";
+        public static string TakeObjectFactory(Func<object[]> _) => "Func<object[]>";
+        public static string TakeWordsHandler(Action<string[]> _) => "Action<string[]>";
+        public static string TakeUntyped(Array _) => "Array";
+
+        public static string Choose(uint[] _) => "uint[]";
+        public static string Choose(object _) => "object";
+        public static string ChooseArrays(IEnumerable<int[]> _) => "IEnumerable<int[]>";
+        public static string ChooseArrays(IEnumerable<uint[]> _) => "IEnumerable<uint[]>";
+    }
+
+    public struct NumberBatch : IEnumerable<int[]>
+    {
+        public readonly IEnumerator<int[]> GetEnumerator() => Enumerable.Empty<int[]>().GetEnumerator();
+
+        readonly System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "The tests resolve an indexer.")]
+    public class UnsignedReader
+    {
+        public string this[uint[] values] => $"[{values[0]}]";
+
+        public static string operator +(UnsignedReader _, uint[] values) => $"+{values[0]}";
+        public static string operator -(UnsignedReader _, in uint[] values) => $"-{values[0]}";
+        public static string operator *(UnsignedReader _, object[] values) => $"*{values[0]}";
     }
 
     public class DelegateContext

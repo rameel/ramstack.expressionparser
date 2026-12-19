@@ -119,9 +119,14 @@ public partial class ExpressionBuilder(Binder binder) : ExprVisitor<Expression>
             // The user-defined operator selected for the null literal is applied as is. Expression would select
             // an operator by the types of the converted operands and could find one declared in the type
             // of the literal, which C# does not consider, since the literal has no type.
-            return method is null
+            var result = method is null
                 ? ApplyBinaryExpression(expr.Operator, factory, lhs, rhs)
                 : ApplyUserDefinedOperator(expr.Operator, method, lhs, rhs);
+
+            if (result is BinaryExpression binary && !AreOperandsAssignable(binary))
+                Error.NonApplicableBinaryOperator(expr.Operator, lhsType, rhsType);
+
+            return result;
         }
         catch (Exception e) when (e is not ParseErrorException)
         {
