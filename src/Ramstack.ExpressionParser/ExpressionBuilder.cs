@@ -208,9 +208,12 @@ public partial class ExpressionBuilder(Binder binder) : ExprVisitor<Expression>
             if (methods.Count == 0)
                 Error.NonIndexingType(self.Type);
 
-            var method = (MethodInfo?)MethodResolver.ResolveMethod(methods, argumentTypes);
-            if (method is null)
+            var method = (MethodInfo?)MethodResolver.ResolveMethod(methods, argumentTypes, out var ambiguous);
+            if (ambiguous)
                 Error.AmbiguousMatch(indexers);
+
+            if (method is null)
+                Error.CannotResolveIndexer(self.Type, GetDisplayTypes(expr.Parameters, argumentTypes));
 
             // As in C#, an indexer whose get accessor is not public takes part in overload resolution,
             // but cannot be read.
@@ -289,7 +292,7 @@ public partial class ExpressionBuilder(Binder binder) : ExprVisitor<Expression>
 
             var methodInfo = Binder.BindToMethod(type, member.Value, argumentTypes, isStatic: instance is null);
             if (methodInfo is null)
-                Error.CannotResolveSymbol(member.Value);
+                Error.CannotResolveMethod(member.Value, GetDisplayTypes(expr.Parameters, argumentTypes));
 
             return Invoke(instance, methodInfo);
         }
@@ -308,7 +311,7 @@ public partial class ExpressionBuilder(Binder binder) : ExprVisitor<Expression>
 
             var methodInfo = Binder.BindToMethod(null, e.Value, argumentTypes, isStatic: true);
             if (methodInfo is null)
-                Error.CannotResolveSymbol(e.Value);
+                Error.CannotResolveMethod(e.Value, GetDisplayTypes(expr.Parameters, argumentTypes));
 
             var instance = methodInfo.IsStatic ? null : Binder.Context;
             return Invoke(instance, methodInfo);

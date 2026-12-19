@@ -19,6 +19,9 @@ internal static class MethodResolver
     /// </summary>
     /// <param name="match">The candidate methods.</param>
     /// <param name="argumentTypes">The argument types used to locate a matching method.</param>
+    /// <param name="ambiguous">When this method returns, contains <see langword="true" /> if several candidates
+    /// accept the argument types, but none of them matches better than all the others;
+    /// otherwise, <see langword="false" />.</param>
     /// <returns>
     /// The method that best matches the argument types, or <see langword="null" /> if no candidate
     /// accepts the argument types or none of them matches better than all the others.
@@ -28,8 +31,10 @@ internal static class MethodResolver
     /// an applicable method declared in a base type of the type that declares another applicable
     /// method is not considered.
     /// </remarks>
-    public static MethodBase? ResolveMethod(IReadOnlyList<MethodBase> match, Type[] argumentTypes)
+    public static MethodBase? ResolveMethod(IReadOnlyList<MethodBase> match, Type[] argumentTypes, out bool ambiguous)
     {
+        ambiguous = false;
+
         if (match.Count == 0)
             throw new ArgumentException("Value cannot be an empty collection.");
 
@@ -223,7 +228,6 @@ internal static class MethodResolver
         // that ties with the current winner does not stop the walk, since a later candidate
         // can be more specific than both.
         var min = 0;
-        var ambiguous = false;
 
         for (var i = 1; i < currentIndex; i++)
         {
@@ -260,7 +264,10 @@ internal static class MethodResolver
                 argumentTypes);
 
             if (result != 1)
+            {
+                ambiguous = true;
                 return null;
+            }
         }
 
         return candidates[min];

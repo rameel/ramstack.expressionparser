@@ -110,7 +110,31 @@ Cannot apply indexing with [] to an expression of type 'System.Int32'.
 (1:19) Expected [!+\-~], double-quoted string, quoted-character, 'true', 'false', 'null', identifier, or '('
 
 "test"["a"]
-Ambiguous match found:\n    Char Chars [Int32] (in System.String)
+Cannot resolve indexer 'System.String.this[System.String]'.
+
+"test"[0, 1]
+Cannot resolve indexer 'System.String.this[System.Int32, System.Int32]'.
+
+"test"[null]
+Cannot resolve indexer 'System.String.this[<null>]'.
+
+"test".Substring("a")
+Cannot resolve method 'Substring(System.String)'.
+
+Math.Abs("a")
+Cannot resolve method 'Abs(System.String)'.
+
+Math.Abs((null))
+Cannot resolve method 'Abs(<null>)'.
+
+Abs("a")
+Cannot resolve method 'Abs(System.String)'.
+
+Math.Missing(1, "a")
+Cannot resolve method 'Missing(System.Int32, System.String)'.
+
+Missing()
+Cannot resolve method 'Missing()'.
 
 "test".ToString(1,)
 (1:19) Expected [!+\-~], double-quoted string, quoted-character, 'true', 'false', 'null', identifier, or '('

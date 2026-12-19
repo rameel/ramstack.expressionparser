@@ -41,12 +41,17 @@ public abstract class Binder
     /// <param name="isStatic">A <see cref="bool" /> indicating whether to match only static methods
     /// (<see langword="true" />) or instance methods (<see langword="false" />).</param>
     /// <returns>
-    /// A <see cref="MethodInfo" /> representing the matching method if found; otherwise, <see langword="null" />.
+    /// A <see cref="MethodInfo" /> representing the matching method, or <see langword="null" />
+    /// if no method with the specified name accepts arguments of the specified types.
     /// </returns>
     /// <remarks>
     /// For an unqualified method name, <paramref name="type" /> is <see langword="null" /> and <paramref name="isStatic" />
     /// is <see langword="true" />. The binder can then return a static method of a type whose members are available
     /// without qualification, or an instance method of the type of <see cref="Context" />.
+    /// <para>
+    /// If several methods match and none of them is better than the others, the binder can report the ambiguity
+    /// by throwing a <see cref="ParseErrorException" />.
+    /// </para>
     /// </remarks>
     public abstract MethodInfo? BindToMethod(Type? type, Identifier methodName, Type[] parameterTypes, bool isStatic);
 
@@ -65,6 +70,9 @@ public abstract class Binder
     /// For an unqualified member name, <paramref name="type" /> is <see langword="null" /> and <paramref name="isStatic" />
     /// is <see langword="true" />. The binder can then return a static member of a type whose members are available
     /// without qualification, or an instance member of the type of <see cref="Context" />.
+    /// <para>
+    /// If several members match, the binder can report the ambiguity by throwing a <see cref="ParseErrorException" />.
+    /// </para>
     /// </remarks>
     public abstract MemberInfo? BindToMember(Type? type, Identifier memberName, bool isStatic);
 }

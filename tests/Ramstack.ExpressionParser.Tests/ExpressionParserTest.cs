@@ -569,10 +569,10 @@ public class ExpressionParserTest
         Assert.That(value, Is.EqualTo(expected));
     }
 
-    [TestCase("InheritedField", "InheritedField")]
-    [TestCase("InheritedProperty", "InheritedProperty")]
-    [TestCase("InheritedMethod()", "InheritedMethod")]
-    public void Parse_InheritedStaticMemberOfImportedClass_ReturnsUnresolvedSymbol(string expression, string memberName)
+    [TestCase("InheritedField", "symbol 'InheritedField'")]
+    [TestCase("InheritedProperty", "symbol 'InheritedProperty'")]
+    [TestCase("InheritedMethod()", "method 'InheritedMethod()'")]
+    public void Parse_InheritedStaticMemberOfImportedClass_ReturnsError(string expression, string unresolved)
     {
         var binder = new DefaultBinder();
         binder.RegisterType(typeof(DerivedMembers), importAsStatic: true);
@@ -580,7 +580,7 @@ public class ExpressionParserTest
         var result = ExpressionParser.Parse(expression, binder);
 
         Assert.That(result.Success, Is.False);
-        Assert.That(result.ErrorMessage, Is.EqualTo($"Cannot resolve symbol '{memberName}'."));
+        Assert.That(result.ErrorMessage, Is.EqualTo($"Cannot resolve {unresolved}."));
     }
 
     [Test]
@@ -1082,6 +1082,48 @@ public class ExpressionParserTest
         Assert.That(result.ErrorMessage, Does.StartWith("Ambiguous match found"));
     }
 
+    [TestCase("Abs(-1)", typeof(int), 1)]
+    [TestCase("Abs(\"x\")", typeof(string), "context.Abs(string)")]
+    [TestCase("Trim(1)", typeof(string), "Trim(int)")]
+    [TestCase("Trim(\"x\")", typeof(string), "context.Trim(string)")]
+    public void Evaluate_NoApplicableContextMethod_BindsStaticMethod(string expression, Type type, object expected) =>
+        AssertResult(new FallbackContext(), expression, type, expected);
+
+    [TestCase("Trim(1.5)", "Trim(System.Double)")]
+    [TestCase("Length(1)", "Length(System.Int32)")]
+    [TestCase("Length()", "Length()")]
+    [TestCase("Self.Length(1, \"x\")", "Length(System.Int32, System.String)")]
+    [TestCase("Self.Abs(-1)", "Abs(System.Int32)")]
+    public void Parse_NoApplicableMethod_ReturnsError(string expression, string method)
+    {
+        var parameter = Expression.Parameter(typeof(FallbackContext), "c");
+        var result = ExpressionParser.Parse(expression, new ContextAwareBinder(parameter));
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ErrorMessage, Is.EqualTo($"Cannot resolve method '{method}'."));
+        Assert.That(result.Exception, Is.Null);
+    }
+
+    // Both overloads of the context are applicable, so the call does not fall back to Math.Pow.
+    [Test]
+    public void Parse_AmbiguousContextMethod_ReturnsAmbiguityError()
+    {
+        var parameter = Expression.Parameter(typeof(FallbackContext), "c");
+        var result = ExpressionParser.Parse("Pow(2.0, 3.0)", new ContextAwareBinder(parameter));
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ErrorMessage, Does.StartWith("Ambiguous match found").And.Contain(nameof(FallbackContext)));
+    }
+
+    [Test]
+    public void BindToMethod_NoApplicableMethod_ReturnsNull()
+    {
+        var binder = new DefaultBinder();
+
+        Assert.That(binder.BindToMethod(typeof(string), new Identifier("Substring"), [typeof(string)], isStatic: false), Is.Null);
+        Assert.That(binder.BindToMethod(null, new Identifier("Abs"), [typeof(string)], isStatic: true), Is.Null);
+    }
+
     [Test]
     public void Parse_ByteArgumentForCharParameter_ReturnsError()
     {
@@ -1115,9 +1157,6 @@ public class ExpressionParserTest
     [TestCase("WriteOnly.Item", "Item")]
     [TestCase("Self.Item", "Item")]
     [TestCase("Item", "Item")]
-    [TestCase("Str.Chars(0)", "Chars")]
-    [TestCase("List.Item(0)", "Item")]
-    [TestCase("Item(0)", "Item")]
     public void Parse_IndexerAccessedByName_ReturnsError(string expression, string name)
     {
         var parameter = Expression.Parameter(typeof(IndexerContext), "c");
@@ -1125,6 +1164,19 @@ public class ExpressionParserTest
 
         Assert.That(result.Success, Is.False);
         Assert.That(result.ErrorMessage, Is.EqualTo($"Cannot resolve symbol '{name}'."));
+        Assert.That(result.Exception, Is.Null);
+    }
+
+    [TestCase("Str.Chars(0)", "Chars(System.Int32)")]
+    [TestCase("List.Item(0)", "Item(System.Int32)")]
+    [TestCase("Item(0)", "Item(System.Int32)")]
+    public void Parse_IndexerInvokedByName_ReturnsError(string expression, string method)
+    {
+        var parameter = Expression.Parameter(typeof(IndexerContext), "c");
+        var result = ExpressionParser.Parse(expression, new ContextAwareBinder(parameter));
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ErrorMessage, Is.EqualTo($"Cannot resolve method '{method}'."));
         Assert.That(result.Exception, Is.Null);
     }
 
@@ -1432,16 +1484,15 @@ public class ExpressionParserTest
         AssertResult(new InParameterContext(), expression, typeof(string), expected);
 
     // C# rejects these calls as well, since a ref or out parameter requires the modifier on the argument.
-    // Without an applicable method, the binder reports an ambiguous match.
-    [TestCase("OnlyRef(Count)", "OnlyRef(Int32 ByRef)")]
-    [TestCase("OnlyOut(Count)", "OnlyOut(Int32 ByRef)")]
+    [TestCase("OnlyRef(Count)", "OnlyRef(System.Int32)")]
+    [TestCase("OnlyOut(Count)", "OnlyOut(System.Int32)")]
     public void Parse_RefOrOutParameter_ReturnsError(string expression, string method)
     {
         var parameter = Expression.Parameter(typeof(InParameterContext), "c");
         var result = ExpressionParser.Parse(expression, new ContextAwareBinder(parameter));
 
         Assert.That(result.Success, Is.False);
-        Assert.That(result.ErrorMessage, Does.StartWith("Ambiguous match found").And.Contain(method));
+        Assert.That(result.ErrorMessage, Is.EqualTo($"Cannot resolve method '{method}'."));
     }
 
     // C# rejects these invocations as well, since a ref or out parameter requires the modifier on the argument.
@@ -2274,6 +2325,21 @@ public class ExpressionParserTest
         public static string NoBest(object a, string b) => "(object, string)";
         public static string NoBest(string a, object b) => "(string, object)";
         public static string NoBest(IComparable a, string b) => "(IComparable, string)";
+    }
+
+    [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "The tests resolve instance methods.")]
+    public class FallbackContext
+    {
+        public FallbackContext Self => this;
+
+        public string Abs(string value) => "context.Abs(string)";
+        public int Length(string value) => value.Length;
+
+        public string Trim(string value) => "context.Trim(string)";
+        public static string Trim(int value) => "Trim(int)";
+
+        public string Pow(object x, double y) => "context.Pow(object, double)";
+        public string Pow(double x, object y) => "context.Pow(double, object)";
     }
 
     public class IndexerContext

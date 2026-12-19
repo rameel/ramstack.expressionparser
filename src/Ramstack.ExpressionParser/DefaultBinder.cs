@@ -134,8 +134,8 @@ public class DefaultBinder : Binder
         if (methods.Length == 0)
             return null;
 
-        var method = (MethodInfo?)MethodResolver.ResolveMethod(methods, parameterTypes);
-        if (method is null)
+        var method = (MethodInfo?)MethodResolver.ResolveMethod(methods, parameterTypes, out var ambiguous);
+        if (ambiguous)
             Error.AmbiguousMatch(methods);
 
         return method;
