@@ -89,13 +89,13 @@ partial class ExpressionBuilder
         // An implicit reference conversion, including one from an interface type to object or to a base interface,
         // leaves the expression as is.
         if (expression.Type == conversionType
-            || !expression.Type.IsValueType && conversionType.IsAssignableFrom(expression.Type))
+            || !expression.Type.IsValueType && TypeUtils.CanAssign(expression.Type, conversionType))
             return expression;
 
         // A boxing conversion, for example of a number to object.
         if (expression.Type.IsValueType
             && !conversionType.IsValueType
-            && conversionType.IsAssignableFrom(expression.Type))
+            && TypeUtils.CanAssign(expression.Type, conversionType))
             return Expression.Convert(expression, conversionType);
 
         if (TypeUtils.CanConvertPrimitive(expression.Type, conversionType))
@@ -286,7 +286,7 @@ partial class ExpressionBuilder
             // which keeps its null value. For a reference type B, the conversion is a boxing conversion.
             converted = rhsType.IsValueType
                 ? ApplyImplicitConversion(lhs, rhsType.IsNullable() ? rhsType : rhsType.MakeNullableType())
-                : rhsType.IsAssignableFrom(underlyingType)
+                : TypeUtils.CanAssign(underlyingType, rhsType)
                     ? Expression.Convert(lhs, rhsType)
                     : null;
 
@@ -964,7 +964,7 @@ partial class ExpressionBuilder
                 // the call is in its normal form, and the argument is passed as the array itself, as in C#.
                 // MethodResolver selects the normal form under the same condition.
                 //
-                if (i != args.Count - 1 || !parameter.ParameterType.IsAssignableFrom(arg.Type))
+                if (i != args.Count - 1 || !TypeUtils.CanAssign(arg.Type, parameter.ParameterType))
                 {
                     var paramArray = new List<Expression>();
                     var paramArrayType = parameter.ParameterType.GetElementType()!;
@@ -1363,6 +1363,39 @@ partial class ExpressionBuilder
             : result;
     }
 
+    /// <summary>
+    /// Determines whether the operands of reference types convert to the operand types of the operator that
+    /// <see cref="Expression" /> selected for them.
+    /// </summary>
+    /// <param name="expression">The expression that applies the operator.</param>
+    /// <returns>
+    /// <see langword="true" /> if the operands convert by the rules of C#; otherwise, <see langword="false" />.
+    /// </returns>
+    private static bool AreOperandsAssignable(BinaryExpression expression)
+    {
+        // Expression selects an operator by the rules of the CLR, so it passes int[] to an operator that takes uint[]
+        // and compares values of these types by reference.
+        var lhsType = expression.Left.Type;
+        var rhsType = expression.Right.Type;
+
+        if (expression.Method is { } method)
+            return method.GetParameters() is [var left, var right]
+                && IsAssignable(lhsType, left.ParameterType.GetNonRefType())
+                && IsAssignable(rhsType, right.ParameterType.GetNonRefType());
+
+        // Operands are compared by reference if one of them converts to the type of the other. An operand
+        // of an interface type is compared with any other, although C# rejects some of these comparisons,
+        // such as one with an array that does not implement the interface.
+        return expression.NodeType is not (ExpressionType.Equal or ExpressionType.NotEqual)
+            || lhsType.IsInterface
+            || rhsType.IsInterface
+            || IsAssignable(lhsType, rhsType)
+            || IsAssignable(rhsType, lhsType);
+
+        static bool IsAssignable(Type source, Type target) =>
+            source.IsValueType || TypeUtils.CanAssign(source, target);
+    }
+
     private static Expression ApplyShiftOperator(Identifier op, Func<Expression, Expression, Expression> apply, Expression lhs, Expression rhs)
     {
         // The predefined shift operators take an int, uint, long, or ulong value and an int count,
@@ -1415,10 +1448,10 @@ partial class ExpressionBuilder
         // A delegate type converts to another delegate type only by variance, as Func<string> converts
         // to Func<object>. The C# compiler accepts such operands for the equality operators as well,
         // although 12.15.9 requires an identity conversion between their types.
-        if (lhsType.IsAssignableFrom(rhsType))
+        if (TypeUtils.CanAssign(rhsType, lhsType))
             return lhsType;
 
-        if (rhsType.IsAssignableFrom(lhsType))
+        if (TypeUtils.CanAssign(lhsType, rhsType))
             return rhsType;
 
         return null;

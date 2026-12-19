@@ -132,7 +132,7 @@ internal static class MethodResolver
 
                 if (lastParameterType.IsArray
                     && lastParameter.IsDefined(typeof(ParamArrayAttribute), true)
-                    && !lastParameterType.IsAssignableFrom(argumentTypes[^1]))
+                    && !TypeUtils.CanAssign(argumentTypes[^1], lastParameterType))
                     paramArrayType = lastParameterType.GetElementType();
             }
 
@@ -165,7 +165,7 @@ internal static class MethodResolver
                     //if (argumentTypes[j] == typeof(object))
                     //    continue;
 
-                    if (!parameterType.IsAssignableFrom(argumentTypes[j]))
+                    if (!TypeUtils.CanAssign(argumentTypes[j], parameterType))
                     {
                         if (argumentTypes[j].IsCOMObject)
                             // ReSharper disable once PossibleMistakenSystemTypeArgument
@@ -192,7 +192,7 @@ internal static class MethodResolver
                         //if (argumentTypes[j] == typeof(object))
                         //    continue;
 
-                        if (!paramArrayType.IsAssignableFrom(argumentTypes[j]))
+                        if (!TypeUtils.CanAssign(argumentTypes[j], paramArrayType))
                         {
                             if (argumentTypes[j].IsCOMObject)
                                 // ReSharper disable once PossibleMistakenSystemTypeArgument
@@ -530,8 +530,8 @@ internal static class MethodResolver
         }
         else
         {
-            c1FromC2 = c1.IsAssignableFrom(c2);
-            c2FromC1 = c2.IsAssignableFrom(c1);
+            c1FromC2 = TypeUtils.CanAssign(c2, c1);
+            c2FromC1 = TypeUtils.CanAssign(c1, c2);
         }
 
         if (c1FromC2 == c2FromC1)
