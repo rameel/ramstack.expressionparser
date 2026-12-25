@@ -324,15 +324,15 @@ partial class ExpressionBuilder
     private static BinaryExpression? ApplyUserDefinedStringAddition(Identifier op, Expression lhs, Expression rhs)
     {
         //
-        // 12.4.5 Binary operator overload resolution
-        // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/expressions#1245-binary-operator-overload-resolution
+        // 12.4.6 Binary operator overload resolution
+        // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/expressions#1246-binary-operator-overload-resolution
         //
         // If the set of candidate user-defined operators is not empty, then this becomes the set of candidate operators
         // for the operation. Otherwise, the predefined binary operator «op» implementations, including their lifted
         // forms, become the set of candidate operators for the operation.
         //
-        // 12.4.6 Candidate user-defined operators
-        // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/expressions#1246-candidate-user-defined-operators
+        // 12.4.7 Candidate user-defined operators
+        // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/expressions#1247-candidate-user-defined-operators
         //
         // * For all operator «op» declarations in T₀ and all lifted forms of such operators, if at least one operator
         //   is applicable (§12.6.4.2) with respect to the argument list A, then the set of candidate operators consists
@@ -651,8 +651,8 @@ partial class ExpressionBuilder
     private static OperatorCandidate? SelectUserDefinedOperator(Identifier op, Type operandType, bool isNullOnRight)
     {
         //
-        // 12.4.6 Candidate user-defined operators
-        // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/expressions#1246-candidate-user-defined-operators
+        // 12.4.7 Candidate user-defined operators
+        // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/expressions#1247-candidate-user-defined-operators
         //
         // * Determine the type T₀. If T is a nullable value type, T₀ is its underlying type; otherwise, T₀ is equal to T.
         // * For all operator «op» declarations in T₀ and all lifted forms of such operators, if at least one operator
@@ -662,8 +662,8 @@ partial class ExpressionBuilder
         // * Otherwise, the set of candidate operators provided by T₀ is the set of candidate operators provided by
         //   the direct base class of T₀, or the effective base class of T₀ if T₀ is a type parameter.
         //
-        // 12.4.8 Lifted operators
-        // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/expressions#1248-lifted-operators
+        // 12.4.9 Lifted operators
+        // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/expressions#1249-lifted-operators
         //
         // For the binary operators +, -, *, /, %, &, |, ^, .., <<, >>, and >>>, a lifted form of an operator exists
         // if the operand and result types are all non-nullable value types.
@@ -1251,8 +1251,8 @@ partial class ExpressionBuilder
             return ApplyDelegateOperator(op, delegateType, lhs, rhs);
 
         //
-        // 12.4.8 Lifted operators
-        // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/expressions#1248-lifted-operators
+        // 12.4.9 Lifted operators
+        // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/expressions#1249-lifted-operators
         //
         // The operators on non-nullable value types have lifted forms, which take and return the nullable forms
         // of the types. If either operand is of a nullable value type, the operator is selected by the underlying
@@ -1278,9 +1278,9 @@ partial class ExpressionBuilder
         if (enumType is not null)
         {
             //
-            // 12.10.5 Addition operator, 12.10.6 Subtraction operator, 12.12.6 Enumeration comparison operators,
-            // and 12.13.3 Enumeration logical operators
-            // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/expressions#12105-addition-operator
+            // 12.13.5 Addition operator, 12.13.6 Subtraction operator, 12.15.6 Enumeration comparison operators,
+            // and 12.16.3 Enumeration logical operators
+            // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/expressions#12135-addition-operator
             //
             // Every enum type E with the underlying type U implicitly provides the following operators:
             //
@@ -1567,8 +1567,8 @@ partial class ExpressionBuilder
     private static Expression ApplyUnaryNumericPromotion(Expression operand)
     {
         //
-        // 12.4.7.2 Unary numeric promotions
-        // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/expressions#12472-unary-numeric-promotions
+        // 12.4.8.2 Unary numeric promotions
+        // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/expressions#12482-unary-numeric-promotions
         //
         // Unary numeric promotion consists of converting operands of type sbyte, byte, short, ushort, or char to type int.
         // For a lifted operator, an operand of the nullable form of these types is converted to int?.
@@ -1599,8 +1599,8 @@ partial class ExpressionBuilder
     private static void ApplyBinaryNumericPromotions(Identifier op, ref Expression lhs, ref Expression rhs)
     {
         //
-        // 12.4.7.3 Binary numeric promotions
-        // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/expressions#12473-binary-numeric-promotions
+        // 12.4.8.3 Binary numeric promotions
+        // https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/expressions#12483-binary-numeric-promotions
         //
         // Binary numeric promotion implicitly converts both operands to a common type which,
         // in case of the non-relational operators, also becomes the result type of the operation.
