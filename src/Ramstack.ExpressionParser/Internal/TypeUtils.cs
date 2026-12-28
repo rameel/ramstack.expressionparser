@@ -637,35 +637,28 @@ internal static class TypeUtils
         //   * S₁ is nint and S₂ is nuint or ulong
         //   * S₁ is long and S₂ is nuint or ulong
         //
-        if (HasImplicitConversion(type1, type2) && !HasImplicitConversion(type2, type1))
-            return true;
+        var convertible = HasImplicitConversion(type1, type2);
+        if (convertible != HasImplicitConversion(type2, type1))
+            return convertible;
 
-        var s1 = type1.GetNonNullableType();
-        var s2 = type2.GetNonNullableType();
+        // The C# compiler applies the second rule to any signed and unsigned types, not only to the listed pairs.
+        // The difference shows with nullable types: ushort? does not convert to int, so int is better than ushort?.
+        return IsSignedIntegral(type1.GetNonNullableType())
+            && IsUnsignedIntegral(type2.GetNonNullableType());
 
-        if (s1 == typeof(sbyte))
-            return s2 == typeof(byte)
-                || s2 == typeof(ushort)
-                || s2 == typeof(uint)
-                || s2 == typeof(nuint)
-                || s2 == typeof(ulong);
+        static bool IsSignedIntegral(Type type) =>
+            type == typeof(sbyte)
+            || type == typeof(short)
+            || type == typeof(int)
+            || type == typeof(nint)
+            || type == typeof(long);
 
-        if (s1 == typeof(short))
-            return s2 == typeof(ushort)
-                || s2 == typeof(uint)
-                || s2 == typeof(nuint)
-                || s2 == typeof(ulong);
-
-        if (s1 == typeof(int))
-            return s2 == typeof(uint)
-                || s2 == typeof(nuint)
-                || s2 == typeof(ulong);
-
-        if (s1 == typeof(nint) || s1 == typeof(long))
-            return s2 == typeof(nuint)
-                || s2 == typeof(ulong);
-
-        return false;
+        static bool IsUnsignedIntegral(Type type) =>
+            type == typeof(byte)
+            || type == typeof(ushort)
+            || type == typeof(uint)
+            || type == typeof(nuint)
+            || type == typeof(ulong);
     }
 
     #region Inner type: Primitives
