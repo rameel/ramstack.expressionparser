@@ -12,7 +12,7 @@ public abstract partial class Expr(ExprKind kind)
     /// <value>
     /// An <see cref="ExprKind" /> value indicating the type of expression, such as a literal, binary operation, or reference.
     /// </value>
-    public ExprKind Kind { get; init; } = kind;
+    public ExprKind Kind { get; } = kind;
 
     /// <summary>
     /// Gets the depth of this expression node.
