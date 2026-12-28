@@ -155,9 +155,9 @@ internal static class MethodResolver
                     continue;
 
                 // now do a "classic" type check
-                if (parameterType.IsPrimitive)
+                if (parameterType.IsPrimitive || parameterType.IsNullable())
                 {
-                    if (!TypeUtils.CanConvertPrimitive(argumentTypes[j], parameterType))
+                    if (!TypeUtils.HasStandardImplicitConversion(argumentTypes[j], parameterType))
                         break;
                 }
                 else
@@ -182,9 +182,9 @@ internal static class MethodResolver
                 // Check that excess arguments can be placed in the param array
                 for (; j < argumentTypes.Length; j++)
                 {
-                    if (paramArrayType.IsPrimitive)
+                    if (paramArrayType.IsPrimitive || paramArrayType.IsNullable())
                     {
-                        if (!TypeUtils.CanConvertPrimitive(argumentTypes[j], paramArrayType))
+                        if (!TypeUtils.HasStandardImplicitConversion(argumentTypes[j], paramArrayType))
                             break;
                     }
                     else
@@ -404,6 +404,7 @@ internal static class MethodResolver
 
         var p1Less = false;
         var p2Less = false;
+        var incomparable = false;
 
         for (var i = 0; i < types.Length; i++)
         {
@@ -430,7 +431,9 @@ internal static class MethodResolver
 
             switch (FindMostSpecificType(c1, c2, types[i]))
             {
-                case 0: return 0;
+                // As in C#, a parameter type that is neither better nor worse does not make the methods
+                // ambiguous: one of them can still be better because of another argument.
+                case 0: incomparable = true; break;
                 case 1: p1Less = true; break;
                 case 2: p2Less = true; break;
             }
@@ -441,7 +444,8 @@ internal static class MethodResolver
         // were the most specific type on....
         if (p1Less == p2Less)
         {
-            if (!p1Less)
+            // The rules below apply only to methods with the same parameter types.
+            if (!p1Less && !incomparable)
             {
                 var usesDefaults1 = UsesDefaultArguments(p1, paramArrayType1, types.Length);
                 var usesDefaults2 = UsesDefaultArguments(p2, paramArrayType2, types.Length);
@@ -514,33 +518,13 @@ internal static class MethodResolver
             }
         }
 
-        bool c1FromC2;
-        bool c2FromC1;
+        if (TypeUtils.IsBetterConversionTarget(c1, c2))
+            return 1;
 
-        // ReSharper disable once ConditionIsAlwaysTrueOrFalse
-        Debug.Assert(c1 is not null);
-
-        // ReSharper disable once ConditionIsAlwaysTrueOrFalse
-        Debug.Assert(c2 is not null);
-
-        if (c1.IsPrimitive && c2.IsPrimitive)
-        {
-            c1FromC2 = TypeUtils.CanConvertPrimitive(c2, c1);
-            c2FromC1 = TypeUtils.CanConvertPrimitive(c1, c2);
-        }
-        else
-        {
-            c1FromC2 = TypeUtils.CanAssign(c2, c1);
-            c2FromC1 = TypeUtils.CanAssign(c1, c2);
-        }
-
-        if (c1FromC2 == c2FromC1)
-            return 0;
-
-        if (c1FromC2)
+        if (TypeUtils.IsBetterConversionTarget(c2, c1))
             return 2;
 
-        return 1;
+        return 0;
     }
 
     private static int FindMostSpecificMethod(

@@ -1082,6 +1082,50 @@ public class ExpressionParserTest
         Assert.That(result.ErrorMessage, Does.StartWith("Ambiguous match found"));
     }
 
+    [TestCase("Total(1)", "1")]
+    [TestCase("Total(Count)", "3")]
+    [TestCase("Total(Limit)", "5")]
+    [TestCase("Total(NoLimit)", "null")]
+    [TestCase("Average(Limit)", "5")]
+    [TestCase("Price(Count)", "3")]
+    [TestCase("Price(Limit)", "5")]
+    [TestCase("TotalIn(Limit)", "5")]
+    [TestCase("Sum(Count, Limit, NoLimit)", "3, 5, null")]
+    [TestCase("Self[Limit]", "[5]")]
+    public void Evaluate_ArgumentOfOtherNumericTypeForNullableParameter_ConvertsArgument(string expression, string expected) =>
+        Assert.That(ExpressionParser.Evaluate(expression, new NullableParameterContext()), Is.EqualTo(expected));
+
+    [TestCase("Pick(Count)", "long?")]
+    [TestCase("Pick(Limit)", "long?")]
+    [TestCase("LongOrObject(Count)", "long?")]
+    [TestCase("LongOrUInt(Port)", "long")]
+    [TestCase("LongOrULong(Port)", "long")]
+    [TestCase("TwoParameters(Count, Count)", "(int?, long)")]
+    public void Evaluate_OverloadsWithNullableParameters_SelectsOverloadAsCSharp(string expression, string expected) =>
+        Assert.That(ExpressionParser.Evaluate(expression, new NullableParameterContext()), Is.EqualTo(expected));
+
+    [Test]
+    public void Parse_OverloadsWithUnrelatedNullableParameter_ReturnsAmbiguityError()
+    {
+        var parameter = Expression.Parameter(typeof(NullableParameterContext), "c");
+        var result = ExpressionParser.Parse("DoubleOrLong(Count)", new ContextAwareBinder(parameter));
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ErrorMessage, Does.StartWith("Ambiguous match found"));
+    }
+
+    [TestCase("Total(1.5)", "Total(System.Double)")]
+    [TestCase("NotNullable(Limit)", "NotNullable(System.Nullable`1[System.Int32])")]
+    [TestCase("OnDay(Count)", "OnDay(System.Int32)")]
+    public void Parse_ArgumentWithoutConversionToNullableParameter_ReturnsError(string expression, string method)
+    {
+        var parameter = Expression.Parameter(typeof(NullableParameterContext), "c");
+        var result = ExpressionParser.Parse(expression, new ContextAwareBinder(parameter));
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ErrorMessage, Is.EqualTo($"Cannot resolve method '{method}'."));
+    }
+
     [TestCase("Abs(-1)", typeof(int), 1)]
     [TestCase("Abs(\"x\")", typeof(string), "context.Abs(string)")]
     [TestCase("Trim(1)", typeof(string), "Trim(int)")]
@@ -2430,6 +2474,48 @@ public class ExpressionParserTest
         public static string NoBest(object a, string b) => "(object, string)";
         public static string NoBest(string a, object b) => "(string, object)";
         public static string NoBest(IComparable a, string b) => "(IComparable, string)";
+    }
+
+    public class NullableParameterContext
+    {
+        public NullableParameterContext Self => this;
+
+        public int Count { get; } = 3;
+        public int? Limit { get; } = 5;
+        public int? NoLimit { get; }
+        public ushort Port { get; } = 80;
+
+        public string this[long? index] => $"[{index}]";
+
+        public static string Total(long? x) => Format(x);
+        public static string TotalIn(in long? x) => Format(x);
+        public static string Average(double? x) => Format(x);
+        public static string Price(decimal? x) => Format(x);
+        public static string Sum(params long?[] values) => string.Join(", ", values.Select(v => Format(v)));
+        public static string NotNullable(long x) => Format(x);
+        public static string OnDay(DayOfWeek? x) => Format(x);
+
+        public static string Pick(long? _) => "long?";
+        public static string Pick(double? _) => "double?";
+
+        public static string LongOrObject(object _) => "object";
+        public static string LongOrObject(long? _) => "long?";
+
+        public static string LongOrUInt(uint? _) => "uint?";
+        public static string LongOrUInt(long _) => "long";
+
+        public static string LongOrULong(ulong _) => "ulong";
+        public static string LongOrULong(long _) => "long";
+
+        public static string DoubleOrLong(double _) => "double";
+        public static string DoubleOrLong(long? _) => "long?";
+
+        // Neither first parameter is better for an int, so the second one decides.
+        public static string TwoParameters(double a, double? b) => "(double, double?)";
+        public static string TwoParameters(int? a, long b) => "(int?, long)";
+
+        private static string Format<T>(T value) =>
+            value?.ToString() ?? "null";
     }
 
     [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "The tests resolve instance methods.")]
