@@ -56,18 +56,27 @@ partial class ExpressionParser
                 ).Map(m => new Identifier(m.ToString()));
 
         // As in C#, the '@' prefix makes a verbatim identifier, which can be a keyword, as in 'x.@null'.
-        // The prefix is not part of the name. The keyword check does not match the prefix, so a verbatim
-        // identifier passes Not(keyword) wherever an identifier is expected.
+        // The prefix is not part of the name. No keyword starts with the prefix, so a verbatim identifier
+        // is never taken for a keyword.
         var identifier =
             L('@').Optional()
                 .Then(identifier_name)
                 .As("identifier");
 
+        var true_keyword =
+            L("true").ThenIgnore(Not(identifier_body));
+
+        var false_keyword =
+            L("false").ThenIgnore(Not(identifier_body));
+
+        var null_keyword =
+            L("null").ThenIgnore(Not(identifier_body));
+
         var keyword =
-            Seq(
-                OneOf("true", "false", "null"),
-                Not(identifier_body)
-            ).Void();
+            Choice(
+                true_keyword,
+                false_keyword,
+                null_keyword).Void();
 
         var number_literal =
             ConstantNumberParser.NumericLiteral;
@@ -83,14 +92,12 @@ partial class ExpressionParser
                 .Do(Expr (v) => new Expr.Literal(v));
 
         var boolean_literal =
-            OneOf("true", "false")
-                .ThenIgnore(Not(identifier_body))
-                .Do(Expr (v) => new Expr.Literal(v == "true"));
+            Choice(
+                true_keyword.Do(Expr (_) => new Expr.Literal(true)),
+                false_keyword.Do(Expr (_) => new Expr.Literal(false)));
 
         var null_literal =
-            L("null")
-                .ThenIgnore(Not(identifier_body))
-                .Do(Expr (_) => new Expr.Literal(null));
+            null_keyword.Do(Expr (_) => new Expr.Literal(null));
 
         var prefix_operator =
             OneOf("+-!~")
@@ -111,7 +118,7 @@ partial class ExpressionParser
 
         var identifier_expression =
             identifier
-                .Between(Not(keyword), S)
+                .ThenIgnore(S)
                 .Do(Expr (v) => new Expr.Reference(v));
 
         var parenthesis_expression =
@@ -121,6 +128,7 @@ partial class ExpressionParser
                     Seq(L(')'), S))
                 .Do(Expr (e) => new Expr.Parenthesized(e));
 
+        // The literals come before the identifier, which also matches the keywords.
         var primary_expression =
             Choice(
                 literal_expression,
